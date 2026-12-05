@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "claupet.lector",
+  "name": { "es": "Lector", "en": "Reader" },
+  "description": {
+    "es": "/leer lee en voz alta un archivo (texto, Markdown, HTML, CSV, JSON o Word), un texto o lo copiado, con la voz de Claupet y en 31 idiomas. Nada sale del equipo. Necesita Node.js y la voz de Claupet.",
+    "en": "/leer reads a file (text, Markdown, HTML, CSV, JSON or Word), some text or your clipboard aloud, with Claupet's voice and in 31 languages. Nothing leaves your computer. Needs Node.js and Claupet's voice."
+  },
+  "version": "1.0.0",
+  "author": "Claupet",
+  "license": "MIT",
+  "homepage": "https://github.com/darrenarauz21/claupet-extensions/tree/main/extensions/claupet.lector",
+  "claupet": ">=2.7.7",
+  "provides": ["skill"],
+  "runtime": { "type": "process", "program": "node", "args": ["{package}/main.js"] },
+  "commands": [
+    {
+      "name": "leer",
+      "description": {
+        "es": "Lee en voz alta un archivo, un texto o lo copiado ([fr] para otro idioma; «parar» lo detiene)",
+        "en": "Reads a file, some text or your clipboard aloud ([fr] for another language; «parar» stops it)"
+      }
+    }
+  ],
+  "permissions": ["voice", "clipboard"],
+  "requires": ["voice/speak", "clipboard/read"]
+}
