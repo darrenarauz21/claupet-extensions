@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clientes · Demo</title>
+  <style>
+    :root { --fondo: #f4f6f8; --tarjeta: #fff; --texto: #1d2733; --suave: #5b6b7c; --acento: #1f6feb; --ok: #1a7f37; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--fondo); color: var(--texto); }
+    header { display: flex; align-items: center; gap: 24px; padding: 14px 32px; background: var(--tarjeta); border-bottom: 1px solid #dde3ea; }
+    header strong { font-size: 18px; }
+    nav a { color: var(--suave); text-decoration: none; margin-right: 18px; }
+    nav a.activo { color: var(--acento); font-weight: 600; }
+    main { max-width: 720px; margin: 40px auto; padding: 0 24px; }
+    h1 { font-size: 26px; margin: 0 0 6px; }
+    p.ayuda { color: var(--suave); margin: 0 0 24px; }
+    form { background: var(--tarjeta); border: 1px solid #dde3ea; border-radius: 10px; padding: 28px; display: grid; gap: 18px; }
+    label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
+    input, select { font: inherit; padding: 10px 12px; border: 1px solid #c5cfd9; border-radius: 6px; background: #fff; }
+    button { justify-self: start; font: inherit; font-weight: 600; padding: 10px 22px; border: 0; border-radius: 6px; background: var(--acento); color: #fff; cursor: pointer; }
+    #aviso { display: none; margin-top: 18px; padding: 12px 16px; border-radius: 8px; background: #dafbe1; color: var(--ok); font-weight: 600; }
+    #aviso.visible { display: block; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Mi Sistema</strong>
+    <nav><a href="#">Inicio</a><a class="activo" href="#">Clientes</a><a href="#">Facturas</a></nav>
+  </header>
+  <main>
+    <h1>Nuevo cliente</h1>
+    <p class="ayuda">Registra los datos básicos. Podrás completar el resto después.</p>
+    <form id="alta" onsubmit="event.preventDefault(); document.getElementById('aviso').classList.add('visible');">
+      <label>Nombre completo <input id="nombre" autocomplete="off"></label>
+      <label>Correo electrónico <input id="correo" type="email" autocomplete="off"></label>
+      <label>Plan
+        <select id="plan">
+          <option value="">Elige un plan…</option>
+          <option value="basico">Básico</option>
+          <option value="pro">Profesional</option>
+          <option value="emp">Empresarial</option>
+        </select>
+      </label>
+      <button id="guardar" type="submit">Guardar cliente</button>
+    </form>
+    <div id="aviso">Cliente guardado correctamente.</div>
+  </main>
+</body>
+</html>
