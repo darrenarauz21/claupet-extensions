@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Editor · Tutorial Studio</title>
+  <link rel="stylesheet" href="/editor.css">
+  <script type="module" src="/editor.js"></script>
+</head>
+<body>
+  <header class="barra">
+    <div class="titulo">
+      <span class="marca">Tutorial Studio</span>
+      <span id="titulo-proyecto" class="proyecto"></span>
+    </div>
+    <div id="estado-guardado" class="estado" role="status" aria-live="polite"></div>
+    <div class="acciones">
+      <button id="armar-borrador" class="boton principal" type="button">Armar borrador</button>
+      <button id="armar-final" class="boton" type="button">Armar video final</button>
+    </div>
+  </header>
+
+  <main class="area">
+    <section class="visor" aria-label="Vista previa">
+      <div class="pestanas" role="tablist">
+        <button id="modo-borrador" class="pestana" role="tab" type="button">Borrador</button>
+        <button id="modo-toma" class="pestana" role="tab" type="button">Toma del clip</button>
+      </div>
+      <div id="visor-aviso" class="visor-aviso" hidden></div>
+      <div class="pantalla">
+        <video id="video" controls preload="metadata"></video>
+        <div id="pantalla-vacia" class="pantalla-vacia" hidden></div>
+      </div>
+      <div id="controles-toma" class="controles-toma" hidden></div>
+    </section>
+
+    <aside id="inspector" class="inspector" aria-label="Clip seleccionado"></aside>
+  </main>
+
+  <section class="linea" aria-label="Línea de tiempo">
+    <div class="linea-cabeza">
+      <span>Línea de tiempo</span>
+      <span id="total" class="muted"></span>
+    </div>
+    <div id="regla" class="regla"></div>
+    <div id="transiciones" class="transiciones"></div>
+    <div id="pista" class="pista"></div>
+    <div id="cabezal" class="cabezal" hidden></div>
+  </section>
+
+  <section class="abajo">
+    <div class="panel">
+      <h2>Escenas</h2>
+      <div id="escenas"></div>
+    </div>
+    <div class="panel">
+      <h2>Reemplazos en los subtítulos</h2>
+      <p class="ayuda">Cómo se dice en la voz y cómo se escribe en pantalla.</p>
+      <div id="reemplazos"></div>
+    </div>
+    <div class="panel">
+      <h2>Último armado</h2>
+      <pre id="registro" class="registro">Todavía no se armó nada en esta sesión.</pre>
+    </div>
+  </section>
+
+  <div id="avisos" class="avisos" aria-live="assertive"></div>
+</body>
+</html>

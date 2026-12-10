@@ -1,0 +1,141 @@
+"use strict";
+// Pruebas de la extensión claupet.editor-video: node --test tests
+// No necesitan ffmpeg ni red: validan el manifiesto, arrancan el servidor MCP y
+// editan un proyecto mínimo (editar no arma video).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn } = require("child_process");
+const readline = require("readline");
+
+const EXT = path.join(__dirname, "..", "extensions", "claupet.editor-video");
+const manifest = JSON.parse(fs.readFileSync(path.join(EXT, "manifest.json"), "utf8"));
+const SERVIDOR = path.join(EXT, "tutorial-studio", "mcp", "editor.mjs");
+
+const textos = (t) => (typeof t === "string" ? [t] : Object.values(t));
+
+test("el manifiesto declara el servidor y el especialista dentro de los límites", () => {
+  assert.equal(manifest.schema, 1);
+  assert.match(manifest.id, /^[a-z0-9-]{1,39}\.[a-z0-9-]{1,63}$/);
+  assert.match(manifest.version, /^\d+\.\d+\.\d+/);
+  assert.deepEqual(manifest.provides, ["mcp", "agent"]);
+  for (const t of textos(manifest.name)) assert.ok(t.length <= 60);
+  for (const t of textos(manifest.description)) assert.ok(t.length <= 400, `descripción de ${t.length}`);
+
+  const nombres = Object.keys(manifest.mcp);
+  for (const n of nombres) {
+    assert.match(n, /^[a-z][a-z0-9_-]{0,31}$/);
+    assert.ok(!n.startsWith("claupet"));
+  }
+  const servidor = manifest.mcp["tutorial-editor"];
+  assert.equal(servidor.program, "node");
+  const archivo = servidor.args[0].replace("{package}", EXT);
+  assert.ok(fs.existsSync(archivo), "el servidor está en el paquete");
+
+  assert.ok(manifest.agents.length >= 1 && manifest.agents.length <= 16);
+  for (const a of manifest.agents) {
+    assert.match(a.id, /^[a-zA-Z][a-zA-Z0-9_]{0,31}$/);
+    for (const t of textos(a.name)) assert.ok(t.length <= 60);
+    for (const t of textos(a.role)) assert.ok(t.length <= 120);
+    assert.ok(a.instructions.length <= 8000, `instrucciones de ${a.instructions.length}`);
+    for (const h of a.tools) assert.ok(h === "canvas" || nombres.includes(h), `herramienta ${h}`);
+  }
+});
+
+test("el paquete no lleva los archivos propios de Claude Code", () => {
+  assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".claude-plugin")));
+  assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".mcp.json")));
+});
+
+// --- Servidor MCP -------------------------------------------------------------
+
+function arrancar(cwd) {
+  const p = spawn(process.execPath, [SERVIDOR], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+  const esperando = new Map();
+  readline.createInterface({ input: p.stdout }).on("line", (l) => {
+    const m = JSON.parse(l);
+    const ok = esperando.get(m.id);
+    if (ok) { esperando.delete(m.id); ok(m); }
+  });
+  let id = 0;
+  const llamar = (method, params) => new Promise((ok) => {
+    const i = ++id;
+    esperando.set(i, ok);
+    p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: i, method, params }) + "\n");
+  });
+  const herramienta = async (name, args) => {
+    const r = await llamar("tools/call", { name, arguments: args });
+    return { error: !!r.result.isError, texto: r.result.content[0].text };
+  };
+  const cerrar = () => new Promise((ok) => { p.on("close", ok); p.stdin.end(); });
+  return { llamar, herramienta, cerrar };
+}
+
+function proyectoMinimo(raiz) {
+  const dir = path.join(raiz, "tutoriales", "demo");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "guion.json"), JSON.stringify({
+    titulo: "Prueba",
+    url: "sitio/index.html",
+    escenas: [
+      { id: "uno", narracion: "Hola.", pasos: [{ wait: 100 }] },
+      { id: "dos", narracion: "Chao.", pasos: [{ wait: 100 }] },
+    ],
+  }));
+  return dir;
+}
+
+test("el servidor MCP arranca y lista las herramientas del editor", async () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-"));
+  const s = arrancar(raiz);
+  try {
+    const ini = await s.llamar("initialize", { protocolVersion: "2025-06-18" });
+    assert.equal(ini.result.serverInfo.name, "tutorial-studio-editor");
+    const lista = (await s.llamar("tools/list", {})).result.tools.map((t) => t.name);
+    for (const t of ["timeline_read", "voice_words", "clip_update", "clip_split", "clip_move", "clip_add", "clip_remove", "replacements_set", "render", "frame_capture", "editor_open"]) {
+      assert.ok(lista.includes(t), `falta ${t}`);
+    }
+  } finally {
+    await s.cerrar();
+    fs.rmSync(raiz, { recursive: true, force: true });
+  }
+});
+
+test("edita el montaje con control de revisión y rechaza lo que no corresponde", async () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-"));
+  const fuera = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-fuera-"));
+  const proyecto = proyectoMinimo(raiz);
+  proyectoMinimo(fuera);
+  const s = arrancar(raiz);
+  try {
+    await s.llamar("initialize", {});
+    let r = await s.herramienta("clip_update", { project: "tutoriales/demo", revision: 0, id: "dos", transition: "corte" });
+    assert.ok(!r.error, r.texto);
+    assert.match(r.texto, /revisión 1/);
+
+    r = await s.herramienta("clip_move", { project: "tutoriales/demo", revision: 0, id: "dos", to_index: 0 });
+    assert.ok(r.error);
+    assert.match(r.texto, /cambió mientras tanto/);
+
+    r = await s.herramienta("clip_split", { project: "tutoriales/demo", revision: 1, id: "uno", at: 2, voice_at: 0.5 });
+    assert.ok(!r.error, r.texto);
+    const edicion = JSON.parse(fs.readFileSync(path.join(proyecto, "edicion.json"), "utf8"));
+    assert.deepEqual(edicion.clips.map((c) => c.id), ["uno", "uno-b", "dos"]);
+    assert.equal(edicion.clips[1].transicion, "corte");
+
+    r = await s.herramienta("clip_update", { project: "tutoriales/demo", revision: "2", id: "uno" });
+    assert.ok(r.error);
+    assert.match(r.texto, /revision/);
+
+    r = await s.herramienta("clip_remove", { project: path.join(fuera, "tutoriales", "demo"), revision: 0, id: "uno" });
+    assert.ok(r.error);
+    assert.match(r.texto, /fuera de la carpeta de trabajo/);
+    assert.ok(!fs.existsSync(path.join(fuera, "tutoriales", "demo", "edicion.json")));
+  } finally {
+    await s.cerrar();
+    fs.rmSync(raiz, { recursive: true, force: true });
+    fs.rmSync(fuera, { recursive: true, force: true });
+  }
+});

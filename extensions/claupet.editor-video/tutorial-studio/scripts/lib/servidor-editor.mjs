@@ -1,0 +1,322 @@
+// servidor-editor.mjs — sirve la página del editor de un proyecto en
+// http://127.0.0.1:<puerto>. Lo arrancan scripts/editor.mjs y la herramienta
+// editor_open del servidor MCP.
+//
+// Seguridad (la página puede guardar la edición y lanzar renders):
+//   - Solo escucha en 127.0.0.1.
+//   - Se entra con un enlace de un solo uso: /abrir?t=<enlace> vale una vez y
+//     por ENLACE_VIGENTE ms. Al usarlo se crea una sesión aparte, aleatoria, que
+//     queda en una cookie HttpOnly y SameSite=Strict. Así el enlace que pasó por
+//     la línea de comandos del navegador, el historial o el registro del agente
+//     ya no sirve para entrar.
+//   - El Host tiene que ser el del servidor (contra DNS rebinding) y los POST
+//     tienen que venir de la misma página (Origin).
+//   - Los archivos se piden por id de escena, validado contra el guion; nunca
+//     por ruta. Tienen que ser archivos comunes dentro del proyecto. Los
+//     estáticos son una lista fija.
+
+import { spawn } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createReadStream, mkdirSync, readFileSync, statSync, watch } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
+import { pipeline } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { guardarEdicion, leerEdicion } from './edicion.mjs';
+import { rutasProyecto } from './guion.mjs';
+import { lanzarRender, palabrasDeEscena, vistaProyecto } from './proyecto.mjs';
+import { archivoDelProyecto, exigirCarpetaPropia } from './seguro.mjs';
+
+const AQUI = dirname(fileURLToPath(import.meta.url));
+const PAGINA = join(AQUI, '..', '..', 'editor');
+const ESTATICOS = {
+  '/': { archivo: join(PAGINA, 'index.html'), tipo: 'text/html; charset=utf-8' },
+  '/editor.css': { archivo: join(PAGINA, 'editor.css'), tipo: 'text/css; charset=utf-8' },
+  '/editor.js': { archivo: join(PAGINA, 'editor.js'), tipo: 'text/javascript; charset=utf-8' },
+  '/operaciones.mjs': { archivo: join(AQUI, 'operaciones.mjs'), tipo: 'text/javascript; charset=utf-8' },
+};
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const MAX_CUERPO = 1024 * 1024;
+const LATIDO = 25000;
+const ENLACE_VIGENTE = 10 * 60 * 1000;
+
+const abiertos = new Map(); // raíz del proyecto → editor en marcha
+
+// Cierra todos los editores abiertos por este proceso.
+export async function cerrarEditores() {
+  await Promise.all([...abiertos.values()].map((e) => e.cerrar()));
+}
+
+const aleatorio = () => randomBytes(24).toString('base64url');
+
+function iguales(a, b) {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+function cookie(req, nombre) {
+  for (const parte of String(req.headers.cookie || '').split(';')) {
+    const [k, ...v] = parte.trim().split('=');
+    if (k === nombre) return v.join('=');
+  }
+  return null;
+}
+
+function json(res, codigo, datos) {
+  const cuerpo = JSON.stringify(datos);
+  res.writeHead(codigo, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(cuerpo);
+}
+
+function texto(res, codigo, mensaje) {
+  res.writeHead(codigo, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(mensaje);
+}
+
+function leerCuerpo(req) {
+  return new Promise((ok, mal) => {
+    let tam = 0;
+    const partes = [];
+    req.on('data', (d) => {
+      tam += d.length;
+      if (tam > MAX_CUERPO) { mal(new Error('cuerpo demasiado grande')); req.destroy(); return; }
+      partes.push(d);
+    });
+    req.on('end', () => {
+      try { ok(JSON.parse(Buffer.concat(partes).toString('utf8') || '{}')); }
+      catch { mal(new Error('el cuerpo no es JSON válido')); }
+    });
+    req.on('error', mal);
+  });
+}
+
+// Un archivo de video o audio del proyecto, con Range para poder adelantar y
+// retroceder. Si el archivo falla a mitad o el navegador corta, se cierra todo.
+function servirMedio(req, res, raiz, archivo, tipo) {
+  if (!archivoDelProyecto(raiz, archivo)) return texto(res, 404, 'No existe');
+  const total = statSync(archivo).size;
+  const base = { 'Content-Type': tipo, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  const rango = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  let opciones = {};
+  if (!rango) {
+    res.writeHead(200, { ...base, 'Content-Length': total });
+  } else {
+    let ini = rango[1] === '' ? null : Number(rango[1]);
+    let fin = rango[2] === '' ? null : Number(rango[2]);
+    if (ini === null) { ini = Math.max(0, total - (fin || 0)); fin = total - 1; }
+    if (fin === null || fin >= total) fin = total - 1;
+    if (ini > fin || ini >= total) {
+      res.writeHead(416, { ...base, 'Content-Range': `bytes */${total}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, { ...base, 'Content-Range': `bytes ${ini}-${fin}/${total}`, 'Content-Length': fin - ini + 1 });
+    opciones = { start: ini, end: fin };
+  }
+  pipeline(createReadStream(archivo, opciones), res, () => { /* corte del cliente o error de lectura: pipeline cierra los dos */ });
+}
+
+// Arranca (o reutiliza) el editor de un proyecto.
+// Devuelve { puerto, url, enlace(), cerrar() }: `url` es un primer enlace de
+// un solo uso y `enlace()` crea otro.
+export async function abrirEditor(raiz, { puerto = 0 } = {}) {
+  const rutas = rutasProyecto(raiz);
+  if (abiertos.has(rutas.raiz)) return abiertos.get(rutas.raiz);
+  leerEdicion(rutas.raiz); // falla aquí si el proyecto no sirve
+
+  const enlaces = new Map();   // enlace de un solo uso → vence (ms)
+  const sesiones = new Set();  // sesiones abiertas con un enlace
+  const clientes = new Set();
+  const trabajo = { en_curso: false, borrador: true, inicio: null, fin: null, ok: null, texto: '' };
+  let nombreCookie = 'ts';
+  let hostsValidos = [];
+  let origenes = [];
+
+  const avisar = (tipo, datos = {}) => {
+    const linea = `event: cambio\ndata: ${JSON.stringify({ tipo, ...datos })}\n\n`;
+    for (const c of clientes) c.write(linea);
+  };
+
+  // Cambios hechos fuera de la página (el agente, otra ventana, un render por CLI).
+  mkdirSync(rutas.trabajo, { recursive: true });
+  exigirCarpetaPropia(rutas.raiz, rutas.trabajo);
+  const esperas = new Map();
+  const conRetardo = (clave, fn) => {
+    clearTimeout(esperas.get(clave));
+    esperas.set(clave, setTimeout(fn, 150));
+  };
+  const vigilar = (carpeta, fn) => {
+    const v = watch(carpeta, fn);
+    // Sin esto, un EMFILE o la carpeta borrada tumban el proceso (y con él el MCP).
+    v.on('error', (e) => console.error('editor: se dejó de vigilar ' + carpeta + ': ' + e.message));
+    return v;
+  };
+  const vigilantes = [
+    vigilar(rutas.raiz, (_, archivo) => {
+      if (archivo === 'edicion.json') conRetardo('edicion', () => avisar('edicion'));
+    }),
+    vigilar(rutas.trabajo, (_, archivo) => {
+      if (archivo && String(archivo).endsWith('.linea.json')) conRetardo('render', () => avisar('render'));
+    }),
+  ];
+
+  function usarEnlace(valor) {
+    const ahora = Date.now();
+    for (const [k, vence] of enlaces) if (vence < ahora) enlaces.delete(k);
+    for (const k of enlaces.keys()) {
+      if (iguales(valor, k)) { enlaces.delete(k); return true; }
+    }
+    return false;
+  }
+
+  function sesionValida(valor) {
+    if (!valor) return false;
+    for (const s of sesiones) if (iguales(valor, s)) return true;
+    return false;
+  }
+
+  async function atender(req, res) {
+    const url = new URL(req.url, 'http://x');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    if (!hostsValidos.includes(String(req.headers.host || ''))) return texto(res, 421, 'Host no permitido');
+
+    if (req.method === 'GET' && url.pathname === '/abrir') {
+      if (!usarEnlace(url.searchParams.get('t') || '')) {
+        // Si esta misma persona ya entró, el enlace usado la lleva a la página.
+        if (sesionValida(cookie(req, nombreCookie))) {
+          res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
+          return res.end();
+        }
+        return texto(res, 403, 'Enlace usado o vencido: pide otro (editor_open, o vuelve a correr editor.mjs).');
+      }
+      const sesion = aleatorio();
+      sesiones.add(sesion);
+      res.writeHead(302, { 'Set-Cookie': `${nombreCookie}=${sesion}; HttpOnly; SameSite=Strict; Path=/`, Location: '/', 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (!sesionValida(cookie(req, nombreCookie))) return texto(res, 403, 'Sin acceso: abre el enlace que dio el editor.');
+    if (req.method === 'POST' && !origenes.includes(req.headers.origin)) return texto(res, 403, 'Origen no permitido');
+
+    try {
+      if (req.method === 'GET' && ESTATICOS[url.pathname]) {
+        const e = ESTATICOS[url.pathname];
+        res.writeHead(200, { 'Content-Type': e.tipo, 'Cache-Control': 'no-store', 'Content-Security-Policy': CSP });
+        return res.end(readFileSync(e.archivo));
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/vista') {
+        return json(res, 200, { vista: vistaProyecto(rutas.raiz), trabajo });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/palabras') {
+        const { guion } = leerEdicion(rutas.raiz);
+        const escena = url.searchParams.get('escena');
+        if (!guion.escenas.some((e) => e.id === escena)) return json(res, 404, { error: 'No es una escena del guion' });
+        try { return json(res, 200, { palabras: palabrasDeEscena(rutas, escena) }); }
+        catch (e) { return json(res, 200, { palabras: [], aviso: e.message }); }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/edicion') {
+        const cuerpo = await leerCuerpo(req);
+        if (!Number.isInteger(cuerpo.revision) || !cuerpo.edicion || typeof cuerpo.edicion !== 'object') {
+          return json(res, 400, { error: 'Faltan "revision" y "edicion"' });
+        }
+        const { guion } = leerEdicion(rutas.raiz);
+        try {
+          const nueva = guardarEdicion(rutas, cuerpo.edicion, guion, { revisionEsperada: cuerpo.revision });
+          return json(res, 200, { revision: nueva.revision, vista: vistaProyecto(rutas.raiz) });
+        } catch (e) {
+          return json(res, e.conflicto ? 409 : 400, { error: e.message });
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/render') {
+        // Se reserva antes de cualquier await: dos pedidos juntos no pasan los dos.
+        if (trabajo.en_curso) return json(res, 409, { error: 'Ya se está armando un video', trabajo });
+        trabajo.en_curso = true;
+        let cuerpo;
+        try { cuerpo = await leerCuerpo(req); } catch (e) { trabajo.en_curso = false; return json(res, 400, { error: e.message }); }
+        Object.assign(trabajo, { borrador: cuerpo.borrador !== false, inicio: Date.now(), fin: null, ok: null, texto: '' });
+        avisar('trabajo', { trabajo });
+        lanzarRender(rutas.raiz, { borrador: trabajo.borrador }).then((r) => {
+          Object.assign(trabajo, { en_curso: false, fin: Date.now(), ok: r.ok, texto: r.texto });
+          avisar('trabajo', { trabajo });
+        });
+        return json(res, 202, { trabajo });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/eventos') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+        res.write(': listo\n\n');
+        clientes.add(res);
+        const latido = setInterval(() => res.write(': latido\n\n'), LATIDO);
+        req.on('close', () => { clearInterval(latido); clientes.delete(res); });
+        return undefined;
+      }
+
+      const medio = /^\/media\/(toma|voz|salida)\/([a-z0-9][a-z0-9_-]*)$/i.exec(url.pathname);
+      if (req.method === 'GET' && medio) {
+        const [, tipo, id] = medio;
+        if (tipo === 'salida') {
+          if (id !== 'borrador' && id !== 'tutorial') return texto(res, 404, 'No existe');
+          return servirMedio(req, res, rutas.raiz, join(rutas.salida, id + '.mp4'), 'video/mp4');
+        }
+        const { guion } = leerEdicion(rutas.raiz);
+        if (!guion.escenas.some((e) => e.id === id)) return texto(res, 404, 'No es una escena del guion');
+        return tipo === 'toma'
+          ? servirMedio(req, res, rutas.raiz, join(rutas.video, id + '.mp4'), 'video/mp4')
+          : servirMedio(req, res, rutas.raiz, join(rutas.audio, id + '.mp3'), 'audio/mpeg');
+      }
+
+      return texto(res, 404, 'No existe');
+    } catch (e) {
+      return json(res, 500, { error: e.message });
+    }
+  }
+
+  const servidor = createServer((req, res) => { atender(req, res).catch((e) => json(res, 500, { error: e.message })); });
+  await new Promise((ok, mal) => {
+    servidor.once('error', mal);
+    servidor.listen(puerto, '127.0.0.1', ok);
+  });
+  const p = servidor.address().port;
+  nombreCookie = `ts_${p}`;
+  hostsValidos = [`127.0.0.1:${p}`, `localhost:${p}`];
+  origenes = hostsValidos.map((h) => 'http://' + h);
+
+  const enlace = () => {
+    const t = aleatorio();
+    enlaces.set(t, Date.now() + ENLACE_VIGENTE);
+    return `http://127.0.0.1:${p}/abrir?t=${t}`;
+  };
+
+  const editor = {
+    puerto: p,
+    url: enlace(),
+    enlace,
+    cerrar: () => new Promise((ok) => {
+      for (const v of vigilantes) v.close();
+      for (const c of clientes) c.end();
+      abiertos.delete(rutas.raiz);
+      servidor.close(() => ok());
+    }),
+  };
+  abiertos.set(rutas.raiz, editor);
+  return editor;
+}
+
+// Abre una dirección http en el navegador de la persona, sin pasar por una shell.
+export function abrirNavegador(url) {
+  const [programa, args] = process.platform === 'win32'
+    ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  try {
+    spawn(programa, args, { stdio: 'ignore', detached: true }).unref();
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "titulo": "Cómo registrar un cliente",
+  "url": "sitio/index.html",
+  "ancho": 1600,
+  "escenas": [
+    {
+      "id": "01-presentacion",
+      "narracion": "En este tutorial vas a aprender a registrar un cliente nuevo en el sistema. Empezamos en la pantalla de clientes.",
+      "pasos": [
+        { "modal": "Cómo registrar un cliente" },
+        { "scrollTo": "#alta", "screen": "Clientes", "note": "Formulario de alta", "arrow": true }
+      ]
+    },
+    {
+      "id": "02-alta",
+      "narracion": "Escribe el nombre y el correo del cliente, elige su plan y presiona Guardar cliente. El sistema confirma que quedó registrado.",
+      "pasos": [
+        { "fill": "#nombre", "text": "Ana Castillo", "screen": "Clientes" },
+        { "fill": "#correo", "text": "ana@ejemplo.com" },
+        { "select": "#plan", "option": "Profesional" },
+        { "click": "#guardar", "note": "Cliente guardado", "arrow": true }
+      ]
+    }
+  ]
+}
