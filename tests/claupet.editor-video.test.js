@@ -139,3 +139,39 @@ test("edita el montaje con control de revisión y rechaza lo que no corresponde"
     fs.rmSync(fuera, { recursive: true, force: true });
   }
 });
+
+test("en un worktree de sesión, busca el proyecto en la carpeta principal del repositorio", async () => {
+  // Un worktree como los que abre Claupet, armado a mano (sin git): la copia
+  // tiene un archivo .git que apunta a .git/worktrees/<nombre> del principal.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-wt-"));
+  const principal = path.join(base, "repo");
+  const sesion = path.join(base, "repo-sesion");
+  const datosGit = path.join(principal, ".git", "worktrees", "repo-sesion");
+  fs.mkdirSync(datosGit, { recursive: true });
+  fs.writeFileSync(path.join(datosGit, "commondir"), "../..\n");
+  fs.mkdirSync(sesion, { recursive: true });
+  fs.writeFileSync(path.join(sesion, ".git"), `gitdir: ${datosGit}\n`);
+  const proyecto = proyectoMinimo(principal);
+  const otro = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-otro-"));
+  proyectoMinimo(otro);
+
+  const s = arrancar(sesion);
+  try {
+    await s.llamar("initialize", {});
+    let r = await s.herramienta("clip_update", { project: "tutoriales/demo", revision: 0, id: "dos", transition: "corte" });
+    assert.ok(!r.error, r.texto);
+    assert.ok(fs.existsSync(path.join(proyecto, "edicion.json")), "guardó en la carpeta principal");
+    assert.ok(!fs.existsSync(path.join(sesion, "tutoriales")), "no tocó la copia");
+
+    r = await s.herramienta("clip_update", { project: proyecto, revision: 1, id: "uno", transition: "corte" });
+    assert.ok(!r.error, r.texto);
+
+    r = await s.herramienta("clip_remove", { project: path.join(otro, "tutoriales", "demo"), revision: 0, id: "uno" });
+    assert.ok(r.error);
+    assert.match(r.texto, /carpeta principal del repositorio/);
+  } finally {
+    await s.cerrar();
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(otro, { recursive: true, force: true });
+  }
+});

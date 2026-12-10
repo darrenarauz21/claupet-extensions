@@ -33,7 +33,7 @@ Si las herramientas no existen, el servidor `editor` no arrancó. Pide a la pers
 
 ## Flujo
 
-1. **Ubicar el proyecto.** Es la carpeta con `guion.json`, normalmente `tutoriales/<slug>`. Si hay varias y no está claro cuál, pregunta.
+1. **Ubicar el proyecto.** Es la carpeta con `guion.json`, normalmente `tutoriales/<slug>`. Si hay varias y no está claro cuál, pregunta. `tutoriales/` no está en git: si la sesión es un worktree, pasa igual la ruta relativa (`tutoriales/<slug>`) y las herramientas lo buscan en la carpeta principal del repositorio. No copies el proyecto.
 2. **Leer.** Llama a `timeline_read`. Si faltan tomas, el proyecto no está grabado: eso es trabajo de `/tutorial`.
 3. **Si la persona quiere ver y tocar el montaje**, llama a `editor_open` y pásale el enlace. El enlace lleva una llave de acceso: no lo copies en archivos, commits ni mensajes públicos.
 4. **Traducir el pedido a cambios concretos.** Tiempos de toma y tiempos de voz son cosas distintas:

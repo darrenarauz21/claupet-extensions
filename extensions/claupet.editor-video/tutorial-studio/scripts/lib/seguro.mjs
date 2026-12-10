@@ -3,7 +3,32 @@
 // que dos procesos no pisen el mismo archivo.
 
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { isAbsolute, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+
+// Si `dir` está dentro de un worktree secundario de git (como las sesiones que
+// abre Claupet), devuelve { raiz, principal }: la raíz de ese worktree y la del
+// repositorio principal. Si no, null. Lee los archivos de git en vez de
+// ejecutar git, para no correr un git.exe que alguien haya dejado en la carpeta.
+export function worktreeGit(dir) {
+  let d = resolve(dir);
+  for (;;) {
+    let st = null;
+    try { st = lstatSync(join(d, '.git')); } catch { /* sigue subiendo */ }
+    if (st) {
+      if (!st.isFile()) return null; // una carpeta .git: es el repositorio principal
+      const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(join(d, '.git'), 'utf8'));
+      if (!m) return null;
+      const gitdir = resolve(d, m[1]);
+      let comun;
+      try { comun = resolve(gitdir, readFileSync(join(gitdir, 'commondir'), 'utf8').trim()); } catch { return null; } // un submódulo
+      if (basename(comun) !== '.git') return null; // un repositorio sin carpeta de trabajo
+      return { raiz: d, principal: dirname(comun) };
+    }
+    const padre = dirname(d);
+    if (padre === d) return null;
+    d = padre;
+  }
+}
 
 // ¿`ruta` queda dentro de `raiz` (o es ella)? Compara rutas reales.
 export function estaDentro(raiz, ruta) {

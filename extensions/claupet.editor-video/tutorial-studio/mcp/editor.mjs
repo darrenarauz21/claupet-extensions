@@ -24,7 +24,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { compactar, guardarEdicion, leerEdicion } from '../scripts/lib/edicion.mjs';
@@ -32,7 +32,7 @@ import { abrirProyecto, entradaMp4 } from '../scripts/lib/montaje.mjs';
 import { actualizarClip, agregarClip, fijarReemplazos, moverClip, partirClip, quitarClip } from '../scripts/lib/operaciones.mjs';
 import { NOMBRE_VALIDO, estadoRender, lanzarRender, palabrasDeEscena, vistaProyecto } from '../scripts/lib/proyecto.mjs';
 import { abrirEditor, abrirNavegador, cerrarEditores } from '../scripts/lib/servidor-editor.mjs';
-import { archivoDelProyecto, estaDentro } from '../scripts/lib/seguro.mjs';
+import { archivoDelProyecto, estaDentro, worktreeGit } from '../scripts/lib/seguro.mjs';
 
 const VERSION = '0.1.0';
 const ANCHO_CAPTURA = 960;
@@ -42,7 +42,7 @@ class ErrorUsuario extends Error {}
 
 // --- Esquemas -----------------------------------------------------------------
 
-const PROYECTO = { type: 'string', description: 'Carpeta del proyecto (la que tiene guion.json), dentro de la carpeta de trabajo de la sesión.' };
+const PROYECTO = { type: 'string', description: 'Carpeta del proyecto (la que tiene guion.json), por ejemplo tutoriales/<slug>. Tiene que estar en la carpeta de trabajo de la sesión o, si la sesión es un worktree de git, en la carpeta principal del repositorio, donde se busca una ruta relativa que no esté en la copia.' };
 const REVISION = { type: 'integer', minimum: 0, description: 'La "revision" que devolvió timeline_read. Si el archivo cambió desde entonces, el cambio falla y hay que volver a leer.' };
 const ID = { type: 'string', description: 'id del clip.' };
 const segundos = (d) => ({ type: 'number', minimum: 0, description: d });
@@ -183,18 +183,35 @@ const HERRAMIENTAS = [
 
 // --- Utilidades ---------------------------------------------------------------
 
-// Carpetas donde puede estar un proyecto: la de trabajo de la sesión y las que
-// diga TUTORIAL_STUDIO_PROYECTOS (separadas como el PATH). Un modelo engañado por
-// un texto de un proyecto no puede apuntar las herramientas a otra carpeta.
-const RAICES = [process.cwd(), ...String(process.env.TUTORIAL_STUDIO_PROYECTOS || '').split(delimiter).filter(Boolean)];
+// Carpetas donde puede estar un proyecto:
+//   - la de trabajo de la sesión;
+//   - si la sesión es un worktree de git (Claupet abre cada sesión en una copia
+//     del repositorio), la carpeta principal de ese repositorio: los proyectos
+//     están en tutoriales/, que git ignora, así que la copia no los trae;
+//   - las que diga TUTORIAL_STUDIO_PROYECTOS (separadas como el PATH).
+// Un modelo engañado por un texto de un proyecto no puede apuntar las
+// herramientas a otra carpeta.
+const WORKTREE = worktreeGit(process.cwd());
+const RAICES = [
+  process.cwd(),
+  ...(WORKTREE ? [WORKTREE.principal] : []),
+  ...String(process.env.TUTORIAL_STUDIO_PROYECTOS || '').split(delimiter).filter(Boolean),
+];
 
 function carpeta(a) {
   if (!a.project || typeof a.project !== 'string') throw new ErrorUsuario('Falta "project": la carpeta del tutorial.');
-  const raiz = resolve(a.project);
+  let raiz = resolve(a.project);
+  // Una ruta relativa que no está en la copia de la sesión se busca en el mismo
+  // lugar de la carpeta principal del repositorio.
+  if (!existsSync(join(raiz, 'guion.json')) && WORKTREE && !isAbsolute(a.project)) {
+    const enPrincipal = resolve(WORKTREE.principal, relative(WORKTREE.raiz, process.cwd()), a.project);
+    if (existsSync(join(enPrincipal, 'guion.json'))) raiz = enPrincipal;
+  }
   if (!existsSync(join(raiz, 'guion.json'))) throw new ErrorUsuario(`${raiz} no tiene guion.json: no es un proyecto de /tutorial.`);
   const permitida = RAICES.some((r) => { try { return estaDentro(r, raiz); } catch { return false; } });
   if (!permitida) {
-    throw new ErrorUsuario(`${raiz} está fuera de la carpeta de trabajo (${process.cwd()}). Para editar proyectos de otra carpeta, agrégala a la variable TUTORIAL_STUDIO_PROYECTOS.`);
+    const donde = WORKTREE ? `${process.cwd()} ni de la carpeta principal del repositorio (${WORKTREE.principal})` : process.cwd();
+    throw new ErrorUsuario(`${raiz} está fuera de la carpeta de trabajo (${donde}). Para editar proyectos de otra carpeta, agrégala a la variable TUTORIAL_STUDIO_PROYECTOS.`);
   }
   return raiz;
 }

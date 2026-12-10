@@ -4,7 +4,7 @@ Edita el montaje de los video-tutoriales de **Tutorial Studio** sin regrabar ni 
 partirla en dos, cambiar el orden, quitar un fundido, ajustar pausas o corregir un subtítulo.
 
 - Ocupa la ranura `mcp`: Claupet suma el servidor `tutorial-editor` a cada agente al abrirlo, y el agente lo arranca
-  en la carpeta de su sesión. Solo trabaja con proyectos dentro de esa carpeta.
+  en la carpeta de su sesión. Solo trabaja con proyectos dentro de esa carpeta o, si la sesión es un worktree de git, de la carpeta principal del repositorio.
 - Herramientas: `timeline_read`, `voice_words`, `clip_update`, `clip_split`, `clip_move`, `clip_add`, `clip_remove`,
   `replacements_set`, `render`, `frame_capture` (un cuadro como imagen, para que el agente vea el resultado) y
   `editor_open`.
