@@ -49,26 +49,30 @@ async function main() {
   const ctx = abrirProyecto(a.proyecto, { usarEdicion: a.edicion });
   const { guion: g, rutas, edicion } = ctx;
   if (ctx.desdeArchivo) {
-    console.log(`edicion.json (revisión ${edicion.revision}): ${edicion.clips.length} clips · --sin-edicion para montar el guion completo`);
+    console.log(`edicion.json (revisión ${edicion.revision}): ${edicion.clips.length} clips y ${edicion.voces.length} voces · --sin-edicion para montar el guion completo`);
     const sueltas = escenasSinUsar(edicion, g);
     if (sueltas.length) console.log('AVISO: escenas del guion que no están en la edición: ' + sueltas.join(', '));
   }
 
   const r = await montar(ctx, a);
+  const m = r.montaje;
 
   const seg = (x) => x.toFixed(1).padStart(5) + ' s';
+  const vozDe = (f) => m.voces.filter((x) => f.voces.includes(x.id));
   console.log('clip'.padEnd(22) + 'video    voz      final    congelado  ajuste');
-  for (const f of r.filas) {
-    const voz = f.conVoz ? seg(f.da) : (f.vozApagada ? ' apagada' : (f.narrada ? '  falta' : '   muda'));
-    const ajuste = f.plan ? describirAjuste(f.plan, f.dv) : (f.conVoz ? 'apagado' : '');
-    console.log(f.id.padEnd(22) + seg(f.dv) + '  ' + voz.padEnd(7) + '  ' + seg(f.real) + '  ' + seg(f.congelar) + '    ' + ajuste);
+  for (const f of m.clips) {
+    const voces = vozDe(f);
+    const voz = voces.length ? seg(voces.reduce((s, x) => s + x.da, 0)) : '   muda';
+    const ajuste = f.plan ? describirAjuste(f.plan, f.dv) : (voces.length ? 'apagado' : '');
+    console.log(f.id.padEnd(22) + seg(f.dv) + '  ' + voz.padEnd(7) + '  ' + seg(f.total) + '  ' + seg(f.congelar) + '    ' + ajuste);
   }
-  for (const f of r.filas) {
-    if (f.congelar >= AVISO_CONGELADO) console.log(`AVISO ${f.id}: la voz dura ${f.congelar.toFixed(1)} s más que la toma y se congela el final: regrabar con más pausa (wait) o acortar la narración`);
+  const libres = m.voces.filter((x) => !x.voz.clip && x.existe);
+  for (const x of libres) console.log(`voz libre ${x.id}: ${seg(x.da).trim()} desde el segundo ${x.inicio.toFixed(1)}`);
+  for (const f of m.clips) {
+    if (f.congelar >= AVISO_CONGELADO && !f.alargado) console.log(`AVISO ${f.id}: la voz dura ${f.congelar.toFixed(1)} s más que la toma y se congela el final: regrabar con más pausa (wait) o acortar la narración`);
     if (f.plan && f.plan.velocidad >= ACELERACION_VISIBLE) console.log(`AVISO ${f.id}: para encajar en la voz la toma se aceleró ×${f.plan.velocidad.toFixed(2)} y el cursor se nota apurado: alargar la narración o quitar pasos`);
   }
-  const pendientes = r.filas.filter((f) => f.narrada && !f.conVoz && !f.vozApagada).map((f) => f.escena);
-  if (pendientes.length) console.log('AVISO: escenas con narración en el guion pero sin audio (genera la voz): ' + [...new Set(pendientes)].join(', '));
+  for (const aviso of m.avisos) console.log('AVISO: ' + aviso);
   if (!r.conEscenario && edicion.clips.some((c, i) => i > 0 && c.transicion === 'fundido') && ctx.desdeArchivo) {
     console.log('AVISO: sin escenario no hay fundidos: los clips se unen con corte');
   }

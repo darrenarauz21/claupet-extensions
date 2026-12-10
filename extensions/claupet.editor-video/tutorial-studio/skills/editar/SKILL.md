@@ -1,6 +1,6 @@
 ---
 name: editar
-description: Edita el montaje de un video-tutorial ya grabado sin volver a grabar ni gastar voz. Corta, parte, reordena o quita escenas, cambia fundidos por cortes, ajusta pausas y corrige subtítulos, y abre el editor visual en el navegador. Úsalo cuando pidan "edita el video", "corta esta parte", "quita el fundido", "cambia el orden de las escenas", "corrige el subtítulo", "abre el editor", "edit the video".
+description: Edita el montaje de un video-tutorial ya grabado sin volver a grabar ni gastar voz. Corta, parte, reordena o quita escenas, mueve la voz a otro punto o sobre otra escena, cambia fundidos por cortes, ajusta pausas y corrige subtítulos, y abre el editor visual en el navegador. Úsalo cuando pidan "edita el video", "corta esta parte", "quita el fundido", "cambia el orden de las escenas", "corrige el subtítulo", "abre el editor", "edit the video".
 argument-hint: "[carpeta del proyecto] [qué cambiar]"
 ---
 
@@ -13,18 +13,24 @@ Un proyecto de `/tutorial` tiene dos archivos de verdad:
 
 Esta skill trabaja sobre `edicion.json` con las herramientas del servidor MCP `editor`. El formato está en `${CLAUDE_PLUGIN_ROOT}/skills/tutorial/referencia-edicion.md`.
 
+El montaje tiene dos pistas: **video** (clips, uno detrás del otro) y **voz** (voces). Una voz **vinculada** a un clip se mueve con él y el clip ajusta sus pausas para durar lo que ella; una voz **libre** suena en su segundo del video, sobre cualquier clip.
+
 La persona puede estar editando el mismo proyecto en el navegador al mismo tiempo. Por eso cada cambio pide la `revision` que leíste: si falla porque el archivo cambió, vuelve a leer con `timeline_read` y rehaz el cambio sobre lo nuevo. Nunca escribas `edicion.json` a mano mientras el editor esté abierto.
 
 ## Herramientas
 
 | Herramienta | Para qué |
 |---|---|
-| `timeline_read` | Escenas (duración de toma y de voz), clips con todos sus valores, línea de tiempo estimada, `revision` y si el borrador está al día. Siempre primero. |
-| `voice_words` | Palabras de la voz de una escena con su tiempo. Para elegir dónde cortar la voz. |
-| `clip_update` | Recortar la toma (`start`, `end`), el tramo de voz (`voice_start`, `voice_end`), `voice`, `transition`, `fit`, pausas y `subtitles` a mano. |
-| `clip_split` | Partir un clip en dos: `at` en segundos de la toma y `voice_at` en segundos de la voz. |
-| `clip_move`, `clip_add`, `clip_remove` | Cambiar el orden, volver a poner o repetir una escena, sacar un clip. |
+| `timeline_read` | Escenas, las dos pistas con dónde cae cada cosa en el video, subtítulos, avisos y `revision`. Siempre primero. |
+| `voice_words` | Palabras de la voz de una escena con su tiempo. Para elegir dónde cortar una voz. |
+| `clip_update` | Recortar la toma (`start`, `end`), `transition`, `fit` y `pause_after`. |
+| `clip_split` | Partir un clip en un segundo de la toma (`at`); sus voces vinculadas se parten con él. |
+| `clip_move`, `clip_add`, `clip_remove` | Cambiar el orden, agregar una escena (con su voz o sin ella), sacar un clip (con sus voces o dejándolas libres). |
+| `voice_add` | Poner la voz de una escena en un clip (`clip` + `at` desde su inicio) o libre en un segundo del video (`at`). |
+| `voice_update` | Recortar la voz (`start`, `end` del audio), moverla (`at`), vincularla a otro clip o soltarla (`clip`, o `null`) y `subtitles` a mano. |
+| `voice_split`, `voice_remove` | Partir una voz en un segundo de su audio, sacar una voz. |
 | `replacements_set` | Grafías fonéticas que se corrigen en los subtítulos (`["bakend", "backend"]`). |
+| `voice_settings` | Cómo suena la voz (voz, velocidad, expresión, estabilidad), del proyecto o de una escena. No regenera el audio. |
 | `render` | Borrador rápido (1280×720) o video final (`draft: false`). |
 | `frame_capture` | Un cuadro como imagen: del video armado (`time`) o de una toma cruda (`scene` + `take_time`). |
 | `editor_open` | Abre el editor visual en el navegador de la persona. |
@@ -33,21 +39,20 @@ Si las herramientas no existen, el servidor `editor` no arrancó. Pide a la pers
 
 ## Flujo
 
-1. **Ubicar el proyecto.** Es la carpeta con `guion.json`, normalmente `tutoriales/<slug>`. Si hay varias y no está claro cuál, pregunta.
+1. **Ubicar el proyecto.** Es la carpeta con `guion.json`, normalmente `tutoriales/<slug>`. Si hay varias y no está claro cuál, pregunta. `tutoriales/` no está en git: si la sesión es un worktree, pasa igual la ruta relativa (`tutoriales/<slug>`) y las herramientas lo buscan en la carpeta principal del repositorio. No copies el proyecto.
 2. **Leer.** Llama a `timeline_read`. Si faltan tomas, el proyecto no está grabado: eso es trabajo de `/tutorial`.
 3. **Si la persona quiere ver y tocar el montaje**, llama a `editor_open` y pásale el enlace. El enlace lleva una llave de acceso: no lo copies en archivos, commits ni mensajes públicos.
 4. **Traducir el pedido a cambios concretos.** Tiempos de toma y tiempos de voz son cosas distintas:
-   - `start`, `end` y `at` son segundos de la **toma** (`video/<escena>.mp4`). Para encontrarlos, mira la toma con `frame_capture` (`scene` + `take_time`).
-   - `voice_start`, `voice_end` y `voice_at` son segundos de la **voz** (`audio/<escena>.mp3`). Búscalos con `voice_words` y corta en el hueco entre dos palabras, nunca dentro de una.
-   - Para partir una escena, elige un punto de la toma donde la imagen esté quieta y el hueco de voz que le corresponde.
+   - En `clip_*`, `start`, `end` y `at` son segundos de la **toma** (`video/<escena>.mp4`). Para encontrarlos, mira la toma con `frame_capture` (`scene` + `take_time`).
+   - En `voice_*`, `start`, `end` y el `at` de `voice_split` son segundos del **audio** (`audio/<escena>.mp3`). Búscalos con `voice_words` y corta en el hueco entre dos palabras, nunca dentro de una. El `at` de `voice_add` y `voice_update` es la posición: desde el inicio del clip si está vinculada, o segundo del video si está libre.
+   - Para partir una escena, elige un punto de la toma donde la imagen esté quieta.
+   - Para poner la voz de una escena sobre el video de otra, usa `voice_add` sin `clip` (libre) o vinculada al clip de destino.
 5. **Aplicar** los cambios, uno por llamada, con la `revision` de la respuesta anterior.
-6. **Armar el borrador** con `render` y **revisar**:
-   - Lee la tabla y los avisos. "se congela el final" o "se aceleró ×N" indican que el clip quedó corto o largo para su voz: ajusta el recorte o las pausas.
-   - Mira con `frame_capture` los puntos que cambiaste: el corte, el inicio y el final de cada clip tocado.
-7. **Entregar.** Cuando la persona apruebe el borrador, arma el final con `render` y `draft: false`. Informa la ruta de `salida/tutorial.mp4`, la duración y qué cambió.
+6. **Revisar.** Lee los `avisos` de `timeline_read` (voces que se pisan, voz sin audio, final congelado). Si la persona tiene el editor abierto, ya ve el resultado en vivo y no hace falta armar nada. Si no, arma un borrador con `render` y mira con `frame_capture` los puntos que cambiaste.
+7. **Entregar.** Cuando la persona apruebe, arma el final con `render` y `draft: false`. Informa la ruta de `salida/tutorial.mp4`, la duración y qué cambió.
 
 ## Qué no hace esta skill
 
-- Cambiar lo que dice la voz: eso es generar narración nueva con `generar_narracion` sobre `audio/<escena>.mp3`, y gasta créditos. Pide confirmación antes. Después, `render` rehace solo los clips de esa escena.
+- Generar el audio de nuevo: gasta créditos. Lo mejor es que la persona pulse «Generar la voz de nuevo» en el editor, que además reubica los cortes de esas voces por palabra. Si lo haces tú, usa `generar_narracion` (servidor `voz`) con los ajustes de `voice_settings`, pide confirmación antes y después revisa los cortes de esas voces con `voice_words`.
 - Cambiar lo que pasa en pantalla: eso es editar los pasos del guion y regrabar la escena con `/tutorial`.
 - Proyectos de `/animado`: no usan `edicion.json`.

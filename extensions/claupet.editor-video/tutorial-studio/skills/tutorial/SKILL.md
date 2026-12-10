@@ -78,7 +78,8 @@ Pautas para el guion:
 Por cada escena con narración, llama a `generar_narracion` con:
 
 - `salida`: la ruta **absoluta** de `<dir>/audio/<id>.mp3`.
-- `voice_id`: la voz del guion (`guion.voz`), si hay una.
+- `voice_id`: la voz de la escena (`escena.voz`) o la del guion (`guion.voz`), si hay una.
+- `velocidad`, `estabilidad` y `estilo`: los de `escena.voz_ajustes` o, si no, los de `guion.voz_ajustes`, si los hay.
 - `texto_anterior` y `texto_siguiente`: las narraciones vecinas, para que la entonación sea continua.
 
 Si no hay voz configurada ni `guion.voz`, usa `listar_voces` (prueba `buscar: "spanish"`), propón 2 o 3 voces y guarda la elegida en `guion.voz`.

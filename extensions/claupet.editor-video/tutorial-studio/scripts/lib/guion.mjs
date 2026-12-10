@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { erroresAjustes } from './elevenlabs.mjs';
 
 const ID_VALIDO = /^[a-z0-9][a-z0-9_-]*$/i;
 
@@ -44,7 +45,11 @@ export function leerGuion(proyecto) {
     if (typeof e.narracion !== 'string') errores.push(`${donde}.narracion falta (puede ser "" para una escena muda)`);
     if (!Array.isArray(e.pasos) || e.pasos.length === 0) errores.push(`${donde}.pasos debe ser una lista de pasos de showreel`);
     if (!e.url && !g.url) errores.push(`${donde} no tiene url y el guion tampoco tiene "url" general`);
+    if (e && e.voz !== undefined && (typeof e.voz !== 'string' || !e.voz.trim())) errores.push(`${donde}.voz debe ser el id de una voz de ElevenLabs`);
+    if (e) errores.push(...erroresAjustes(e.voz_ajustes, `${donde}.voz_ajustes`));
   }
+  if (g.voz !== undefined && (typeof g.voz !== 'string' || !g.voz.trim())) errores.push('"voz" debe ser el id de una voz de ElevenLabs');
+  errores.push(...erroresAjustes(g.voz_ajustes, 'voz_ajustes'));
   if (g.escenario !== undefined && g.escenario !== true && g.escenario !== false
     && !(g.escenario && typeof g.escenario === 'object' && (g.escenario.barra === undefined || typeof g.escenario.barra === 'string'))) {
     errores.push('"escenario" debe ser true, false o { "barra": "texto de la barra de la ventana" }');

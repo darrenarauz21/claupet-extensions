@@ -6,6 +6,7 @@
   "url": "https://sistema.ejemplo.com/clientes", // url por defecto de cada escena
   "ancho": 1600,                                // ancho del navegador en px (alto = 16:9)
   "voz": "<voice_id>",                          // opcional; si no, la del plugin
+  "voz_ajustes": { "velocidad": 1, "estabilidad": 0.5, "estilo": 0 }, // opcional: cómo suena
   "sesion": ".sesion/estado.json",              // opcional; creada con sesion.mjs
   "idioma_subtitulos": "spa",                   // ISO 639-2 de la pista de subtítulos
   "showreel": ["--auto-annotate"],              // opcional: flags extra de rec.mjs para todas las tomas
@@ -17,13 +18,16 @@
       "url": "https://sistema.ejemplo.com/clientes/nuevo", // opcional, pisa la general
       "narracion": "Texto que dirá la voz en esta escena.", // "" = escena muda
       "pasos": [ /* pasos de showreel rec.mjs */ ],
-      "showreel": []                            // opcional: flags extra solo para esta toma
+      "showreel": [],                           // opcional: flags extra solo para esta toma
+      "voz": "<voice_id>",                      // opcional: otra voz solo para esta escena
+      "voz_ajustes": { "velocidad": 0.95 }      // opcional: pisa los del proyecto en esta escena
     }
   ]
 }
 ```
 
 - Una `url` sin esquema (`sitio/index.html`) se toma como un archivo relativo a la carpeta del proyecto.
+- `voz_ajustes`: `velocidad` de 0.7 a 1.2; `estabilidad` de 0 a 1 (más alto, lectura más pareja); `estilo` de 0 a 1 (más alto, más interpretación; por encima de 0.4 suena a locutor de tráiler). Se eligen también en el editor, en «Cómo suena».
 - El orden de `escenas` es el orden del video.
 - La narración de cada escena empieza 0.4 s después de que arranca su toma.
 - `ensamblar.mjs` ajusta la duración de cada toma a su voz alargando o acortando las pausas. Igual conviene grabar sin prisa: alargar una pausa sirve, pero una toma con espacio para respirar se ve mejor.

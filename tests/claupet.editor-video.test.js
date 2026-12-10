@@ -44,6 +44,17 @@ test("el manifiesto declara el servidor y el especialista dentro de los límites
   }
 });
 
+test("la clave de ElevenLabs es un ajuste secreto que solo va por el entorno", () => {
+  const ajuste = (manifest.settings || []).find((x) => x.key === "elevenlabsKey");
+  assert.ok(ajuste, "falta el ajuste");
+  assert.equal(ajuste.type, "secret");
+  assert.equal(ajuste.default, undefined);
+  const servidor = manifest.mcp["tutorial-editor"];
+  assert.equal(servidor.env.ELEVENLABS_API_KEY, "{setting:elevenlabsKey}");
+  assert.ok(!servidor.args.some((a) => a.includes("{setting:")), "una clave nunca va en los argumentos");
+  assert.ok((manifest.permissions || []).includes("network:api.elevenlabs.io"));
+});
+
 test("el paquete no lleva los archivos propios de Claude Code", () => {
   assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".claude-plugin")));
   assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".mcp.json")));
@@ -94,7 +105,7 @@ test("el servidor MCP arranca y lista las herramientas del editor", async () => 
     const ini = await s.llamar("initialize", { protocolVersion: "2025-06-18" });
     assert.equal(ini.result.serverInfo.name, "tutorial-studio-editor");
     const lista = (await s.llamar("tools/list", {})).result.tools.map((t) => t.name);
-    for (const t of ["timeline_read", "voice_words", "clip_update", "clip_split", "clip_move", "clip_add", "clip_remove", "replacements_set", "render", "frame_capture", "editor_open"]) {
+    for (const t of ["timeline_read", "voice_words", "clip_update", "clip_split", "clip_move", "clip_add", "clip_remove", "voice_add", "voice_update", "voice_split", "voice_remove", "replacements_set", "voice_settings", "render", "frame_capture", "editor_open"]) {
       assert.ok(lista.includes(t), `falta ${t}`);
     }
   } finally {
@@ -119,7 +130,7 @@ test("edita el montaje con control de revisión y rechaza lo que no corresponde"
     assert.ok(r.error);
     assert.match(r.texto, /cambió mientras tanto/);
 
-    r = await s.herramienta("clip_split", { project: "tutoriales/demo", revision: 1, id: "uno", at: 2, voice_at: 0.5 });
+    r = await s.herramienta("clip_split", { project: "tutoriales/demo", revision: 1, id: "uno", at: 2 });
     assert.ok(!r.error, r.texto);
     const edicion = JSON.parse(fs.readFileSync(path.join(proyecto, "edicion.json"), "utf8"));
     assert.deepEqual(edicion.clips.map((c) => c.id), ["uno", "uno-b", "dos"]);
@@ -129,6 +140,13 @@ test("edita el montaje con control de revisión y rechaza lo que no corresponde"
     assert.ok(r.error);
     assert.match(r.texto, /revision/);
 
+    r = await s.herramienta("voice_settings", { project: "tutoriales/demo", scene: "dos", speed: 0.9, style: 0.3 });
+    assert.ok(!r.error, r.texto);
+    const guion = JSON.parse(fs.readFileSync(path.join(proyecto, "guion.json"), "utf8"));
+    assert.deepEqual(guion.escenas.find((e) => e.id === "dos").voz_ajustes, { velocidad: 0.9, estilo: 0.3 });
+    r = await s.herramienta("voice_settings", { project: "tutoriales/demo", speed: 3 });
+    assert.ok(r.error);
+
     r = await s.herramienta("clip_remove", { project: path.join(fuera, "tutoriales", "demo"), revision: 0, id: "uno" });
     assert.ok(r.error);
     assert.match(r.texto, /fuera de la carpeta de trabajo/);
@@ -137,5 +155,41 @@ test("edita el montaje con control de revisión y rechaza lo que no corresponde"
     await s.cerrar();
     fs.rmSync(raiz, { recursive: true, force: true });
     fs.rmSync(fuera, { recursive: true, force: true });
+  }
+});
+
+test("en un worktree de sesión, busca el proyecto en la carpeta principal del repositorio", async () => {
+  // Un worktree como los que abre Claupet, armado a mano (sin git): la copia
+  // tiene un archivo .git que apunta a .git/worktrees/<nombre> del principal.
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-wt-"));
+  const principal = path.join(base, "repo");
+  const sesion = path.join(base, "repo-sesion");
+  const datosGit = path.join(principal, ".git", "worktrees", "repo-sesion");
+  fs.mkdirSync(datosGit, { recursive: true });
+  fs.writeFileSync(path.join(datosGit, "commondir"), "../..\n");
+  fs.mkdirSync(sesion, { recursive: true });
+  fs.writeFileSync(path.join(sesion, ".git"), `gitdir: ${datosGit}\n`);
+  const proyecto = proyectoMinimo(principal);
+  const otro = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-otro-"));
+  proyectoMinimo(otro);
+
+  const s = arrancar(sesion);
+  try {
+    await s.llamar("initialize", {});
+    let r = await s.herramienta("clip_update", { project: "tutoriales/demo", revision: 0, id: "dos", transition: "corte" });
+    assert.ok(!r.error, r.texto);
+    assert.ok(fs.existsSync(path.join(proyecto, "edicion.json")), "guardó en la carpeta principal");
+    assert.ok(!fs.existsSync(path.join(sesion, "tutoriales")), "no tocó la copia");
+
+    r = await s.herramienta("clip_update", { project: proyecto, revision: 1, id: "uno", transition: "corte" });
+    assert.ok(!r.error, r.texto);
+
+    r = await s.herramienta("clip_remove", { project: path.join(otro, "tutoriales", "demo"), revision: 0, id: "uno" });
+    assert.ok(r.error);
+    assert.match(r.texto, /carpeta principal del repositorio/);
+  } finally {
+    await s.cerrar();
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(otro, { recursive: true, force: true });
   }
 });
