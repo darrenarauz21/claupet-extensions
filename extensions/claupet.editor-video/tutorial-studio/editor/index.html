@@ -9,61 +9,121 @@
 </head>
 <body>
   <header class="barra">
-    <div class="titulo">
-      <span class="marca">Tutorial Studio</span>
+    <div class="marca">
+      <span class="reloj" aria-hidden="true"></span>
+      <span class="nombre-app">Tutorial Studio</span>
       <span id="titulo-proyecto" class="proyecto"></span>
     </div>
-    <div id="estado-guardado" class="estado" role="status" aria-live="polite"></div>
-    <div class="acciones">
-      <button id="armar-borrador" class="boton principal" type="button">Armar borrador</button>
-      <button id="armar-final" class="boton" type="button">Armar video final</button>
+    <div class="historial" role="group" aria-label="Historial de cambios">
+      <button id="deshacer" class="icono-boton" type="button" title="Deshacer (Ctrl+Z)" aria-label="Deshacer"></button>
+      <button id="rehacer" class="icono-boton" type="button" title="Rehacer (Ctrl+Shift+Z)" aria-label="Rehacer"></button>
     </div>
+    <div id="estado-guardado" class="estado" role="status" aria-live="polite"></div>
+    <button id="exportar" class="boton boton-claro" type="button">Exportar video</button>
   </header>
 
   <main class="area">
+    <aside class="escenas" aria-labelledby="titulo-escenas">
+      <h2 id="titulo-escenas" class="rotulo">Escenas</h2>
+      <p class="ayuda">Arrastre una escena a la pista de video o a la de voz.</p>
+      <ul id="lista-escenas" class="lista-escenas"></ul>
+    </aside>
+
     <section class="visor" aria-label="Vista previa">
-      <div class="pestanas" role="tablist">
-        <button id="modo-borrador" class="pestana" role="tab" type="button">Borrador</button>
-        <button id="modo-toma" class="pestana" role="tab" type="button">Toma del clip</button>
+      <div class="visor-cabeza">
+        <div class="segmentos" role="tablist" aria-label="Qué se ve">
+          <button id="modo-montaje" class="segmento" role="tab" type="button">Montaje</button>
+          <button id="modo-toma" class="segmento" role="tab" type="button">Toma del clip</button>
+        </div>
+        <span id="visor-nota" class="visor-nota"></span>
       </div>
-      <div id="visor-aviso" class="visor-aviso" hidden></div>
-      <div class="pantalla">
-        <video id="video" controls preload="metadata"></video>
-        <div id="pantalla-vacia" class="pantalla-vacia" hidden></div>
+      <div id="escenario" class="escenario">
+        <div id="ventana" class="ventana">
+          <div class="ventana-barra"><span class="puntos" aria-hidden="true"><i></i><i></i><i></i></span><span id="ventana-url" class="ventana-url"></span></div>
+          <div class="ventana-video">
+            <video id="video-a" class="capa" muted playsinline preload="auto"></video>
+            <video id="video-b" class="capa" muted playsinline preload="auto"></video>
+            <video id="video-toma" class="capa" playsinline preload="auto" hidden></video>
+          </div>
+        </div>
+        <p id="subtitulo" class="subtitulo" hidden></p>
+      </div>
+      <div class="transporte">
+        <button id="ir-inicio" class="icono-boton" type="button" title="Al inicio (Inicio)" aria-label="Al inicio"></button>
+        <button id="cuadro-atras" class="icono-boton" type="button" title="Un cuadro atrás (←)" aria-label="Un cuadro atrás"></button>
+        <button id="reproducir" class="icono-boton grande" type="button" title="Reproducir (Espacio)" aria-label="Reproducir"></button>
+        <button id="cuadro-adelante" class="icono-boton" type="button" title="Un cuadro adelante (→)" aria-label="Un cuadro adelante"></button>
+        <button id="ir-fin" class="icono-boton" type="button" title="Al final (Fin)" aria-label="Al final"></button>
+        <span class="tiempo"><span id="tiempo-actual">0:00.00</span><span class="tiempo-total"> / <span id="tiempo-total">0:00.00</span></span></span>
       </div>
       <div id="controles-toma" class="controles-toma" hidden></div>
     </section>
 
-    <aside id="inspector" class="inspector" aria-label="Clip seleccionado"></aside>
+    <aside class="lateral" aria-label="Panel lateral">
+      <div class="pestanas" role="tablist">
+        <button id="pestana-detalles" class="pestana" role="tab" type="button">Detalles</button>
+        <button id="pestana-escenas" class="pestana pestana-escenas" role="tab" type="button">Escenas</button>
+        <button id="pestana-asistente" class="pestana" role="tab" type="button">Asistente</button>
+      </div>
+      <div id="panel-detalles" class="panel" role="tabpanel" aria-labelledby="pestana-detalles"></div>
+      <div id="panel-escenas" class="panel" role="tabpanel" aria-labelledby="pestana-escenas" hidden>
+        <p class="ayuda">Arrastre una escena a la pista de video o a la de voz.</p>
+        <ul id="lista-escenas-panel" class="lista-escenas"></ul>
+      </div>
+      <div id="panel-asistente" class="panel panel-asistente" role="tabpanel" aria-labelledby="pestana-asistente" hidden>
+        <div id="conversacion" class="conversacion" aria-live="polite"></div>
+        <form id="form-asistente" class="form-asistente">
+          <label for="pedido" class="rotulo">Pídale un cambio a la IA</label>
+          <textarea id="pedido" rows="3" maxlength="4000" placeholder="Por ejemplo: quita la pausa larga del segundo clip y haz que la voz de la escena 2 empiece medio segundo antes."></textarea>
+          <div class="form-acciones">
+            <button id="nueva-conversacion" class="boton boton-texto" type="button">Nueva conversación</button>
+            <button id="detener-asistente" class="boton" type="button" hidden>Detener</button>
+            <button id="enviar-pedido" class="boton boton-claro" type="submit">Enviar</button>
+          </div>
+          <p class="ayuda">Usa su cuenta de Claude Code. Solo puede cambiar el montaje; Ctrl+Enter envía.</p>
+        </form>
+      </div>
+    </aside>
   </main>
 
   <section class="linea" aria-label="Línea de tiempo">
-    <div class="linea-cabeza">
-      <span>Línea de tiempo</span>
-      <span id="total" class="muted"></span>
+    <div class="linea-barra">
+      <div class="herramientas" role="toolbar" aria-label="Edición">
+        <button id="partir" class="boton boton-herramienta" type="button" title="Partir en la aguja (S)"></button>
+        <button id="quitar" class="boton boton-herramienta" type="button" title="Quitar lo elegido (Supr)"></button>
+        <button id="iman" class="boton boton-herramienta" type="button" aria-pressed="true" title="Pegar a los cortes al arrastrar"></button>
+      </div>
+      <span id="avisos-linea" class="avisos-linea"></span>
+      <div class="zoom">
+        <button id="alejar" class="icono-boton chico" type="button" title="Alejar (−)" aria-label="Alejar"></button>
+        <input id="zoom" type="range" min="12" max="240" step="1" value="60" aria-label="Zoom de la línea de tiempo">
+        <button id="acercar" class="icono-boton chico" type="button" title="Acercar (+)" aria-label="Acercar"></button>
+      </div>
     </div>
-    <div id="regla" class="regla"></div>
-    <div id="transiciones" class="transiciones"></div>
-    <div id="pista" class="pista"></div>
-    <div id="cabezal" class="cabezal" hidden></div>
-  </section>
-
-  <section class="abajo">
-    <div class="panel">
-      <h2>Escenas</h2>
-      <div id="escenas"></div>
-    </div>
-    <div class="panel">
-      <h2>Reemplazos en los subtítulos</h2>
-      <p class="ayuda">Cómo se dice en la voz y cómo se escribe en pantalla.</p>
-      <div id="reemplazos"></div>
-    </div>
-    <div class="panel">
-      <h2>Último armado</h2>
-      <pre id="registro" class="registro">Todavía no se armó nada en esta sesión.</pre>
+    <div class="linea-cuerpo">
+      <div class="cabezas-pista" aria-hidden="true">
+        <div class="cabeza-regla"></div>
+        <div class="cabeza-pista">Video</div>
+        <div class="cabeza-pista">Voz</div>
+        <div class="cabeza-pista">Subtítulos</div>
+      </div>
+      <div id="desplazable" class="desplazable">
+        <div id="lienzo" class="lienzo">
+          <div id="regla" class="regla"></div>
+          <div id="pista-video" class="pista pista-video" data-pista="video"></div>
+          <div id="pista-voz" class="pista pista-voz" data-pista="voz"></div>
+          <div id="pista-subtitulos" class="pista pista-subtitulos"></div>
+          <div id="aguja" class="aguja" aria-hidden="true"><span class="aguja-cabeza"></span></div>
+        </div>
+      </div>
     </div>
   </section>
 
   <div id="avisos" class="avisos" aria-live="assertive"></div>
+
+  <div class="aviso-angosto" role="alert">
+    <span class="reloj" aria-hidden="true"></span>
+    <p><strong>El editor necesita una ventana más ancha.</strong> Agrande la ventana a 720 px o más, o ábralo en una computadora: la línea de tiempo no entra en una pantalla de teléfono.</p>
+  </div>
 </body>
 </html>

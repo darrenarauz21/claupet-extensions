@@ -1,15 +1,22 @@
 // montaje.mjs — arma el video a partir de la edición (lib/edicion.mjs).
-// Lo usan ensamblar.mjs y las herramientas del editor.
+// Lo usan ensamblar.mjs, las herramientas del editor y la vista previa en vivo.
 //
-// Por cada clip:
-//   - toma el tramo [entrada, salida] de la toma video/<escena>.mp4 y el tramo
-//     [voz.entrada, voz.salida] de su voz audio/<escena>.mp3;
-//   - ajusta la toma a su voz acortando o alargando sus pausas (lib/ajuste.mjs);
-//   - si la voz sigue siendo más larga, congela el último cuadro.
-// Después compone todo sobre el escenario (lib/escenario.mjs) o lo concatena crudo.
+// Dos pistas:
+//   - Video: cada clip toma el tramo [entrada, salida] de video/<escena>.mp4. Si
+//     tiene voces vinculadas, la toma se ajusta a ellas acortando o alargando
+//     sus pausas (lib/ajuste.mjs); si la voz sigue siendo más larga, se congela
+//     el último cuadro. Los clips van uno detrás del otro.
+//   - Voz: cada voz toma el tramo [entrada, salida] de audio/<escena>.mp3 y
+//     suena en su segundo del video: el del inicio de su clip más "en", o "en"
+//     si es libre. Todas se mezclan en una sola pista.
+// Después la imagen se compone sobre el escenario (lib/escenario.mjs) o se
+// concatena cruda, y se le pone la pista de voz y los subtítulos.
 //
-// Los clips intermedios y las pausas medidas se guardan en .trabajo/ con una
-// clave de lo que los produjo: cambiar un clip solo rehace ese clip.
+// calcularMontaje hace todas las cuentas sin codificar nada: lo usan el render,
+// la vista del editor y su vista previa en vivo, así lo que se ve es lo que sale.
+//
+// Los clips intermedios, la pista de voz y las pausas medidas se guardan en
+// .trabajo/ con una clave de lo que los produjo: cambiar un clip solo rehace ese clip.
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -19,7 +26,7 @@ import { resolverFfmpeg } from './entorno.mjs';
 import { leerEdicion } from './edicion.mjs';
 import { bloques, palabras, srt } from './subtitulos.mjs';
 import { detectarPausas, filtroAjuste, planAjuste } from './ajuste.mjs';
-import { COLOR_BT709, LIENZO, dibujarLaminas, filtroEscenario, geometria, textoBarra } from './escenario.mjs';
+import { COLOR_BT709, FUNDIDO, LIENZO, dibujarLaminas, filtroEscenario, geometria, textoBarra } from './escenario.mjs';
 import { exigirCarpetaPropia, exigirNoEnlace, tieneControl, tomarCandado } from './seguro.mjs';
 
 export const FPS = 30;
@@ -32,6 +39,12 @@ export function ffmpeg(ff, args) {
   const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) throw new Error('ffmpeg falló:\n' + String(r.stderr || r.error || '').trim().slice(-1500));
 }
+
+// Entradas de ffmpeg: solo archivos locales y con el formato fijado, para que
+// una "toma" que en realidad es una lista m3u8 no haga leer otros archivos.
+const SOLO_ARCHIVOS = ['-protocol_whitelist', 'file'];
+export const entradaMp4 = (archivo) => [...SOLO_ARCHIVOS, '-f', 'mov', '-i', archivo];
+export const entradaMp3 = (archivo) => [...SOLO_ARCHIVOS, '-f', 'mp3', '-i', archivo];
 
 // ffmpeg -i sin salida termina con error pero imprime duración y tamaño.
 export function sondear(ff, archivo) {
@@ -46,12 +59,6 @@ export function sondear(ff, archivo) {
   };
 }
 
-// Entradas de ffmpeg: solo archivos locales y con el formato fijado, para que
-// una "toma" que en realidad es una lista m3u8 no haga leer otros archivos.
-const SOLO_ARCHIVOS = ['-protocol_whitelist', 'file'];
-export const entradaMp4 = (archivo) => [...SOLO_ARCHIVOS, '-f', 'mov', '-i', archivo];
-const entradaMp3 = (archivo) => [...SOLO_ARCHIVOS, '-f', 'mp3', '-i', archivo];
-
 // El demuxer concat lee comillas simples; en Windows acepta barras normales.
 // Un salto de línea en la ruta agregaría líneas al archivo: se rechaza.
 const lineaConcat = (archivo) => {
@@ -59,7 +66,7 @@ const lineaConcat = (archivo) => {
   return `file '${archivo.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`;
 };
 
-const huella = (archivo) => {
+export const huella = (archivo) => {
   const s = statSync(archivo);
   return `${s.size}:${Math.round(s.mtimeMs)}`;
 };
@@ -116,73 +123,6 @@ function pausasDeToma(ctx, escena, video, duracion) {
 }
 
 const acotar = (x, min, max) => Math.min(Math.max(x, min), max);
-
-// Calcula qué se hará con un clip, sin codificar nada.
-export function planClip(ctx, clip, { ajuste = true } = {}) {
-  const video = join(ctx.rutas.video, clip.escena + '.mp4');
-  const audio = join(ctx.rutas.audio, clip.escena + '.mp3');
-  const alineacion = join(ctx.rutas.audio, clip.escena + '.json');
-  const escena = ctx.guion.escenas.find((e) => e.id === clip.escena);
-
-  const dvToma = ctx.medir(video).duracion;
-  const vi = acotar(clip.entrada, 0, dvToma);
-  const vf = acotar(clip.salida ?? dvToma, 0, dvToma);
-  const dv = vf - vi;
-  if (dv < CLIP_MINIMO) throw new Error(`el clip ${clip.id} queda vacío: entrada ${vi.toFixed(2)} s y salida ${vf.toFixed(2)} s de una toma de ${dvToma.toFixed(2)} s`);
-  const recortaVideo = vi > 0.001 || vf < dvToma - 0.001;
-
-  let conVoz = clip.voz !== false && existsSync(audio);
-  let ai = 0;
-  let af = 0;
-  let daToma = 0;
-  if (conVoz) {
-    daToma = ctx.medir(audio).duracion;
-    ai = acotar(clip.voz.entrada, 0, daToma);
-    af = acotar(clip.voz.salida ?? daToma, 0, daToma);
-    if (af - ai < CLIP_MINIMO) conVoz = false;
-  }
-  const da = conVoz ? af - ai : 0;
-  const recortaVoz = conVoz && (ai > 0.001 || af < daToma - 0.001);
-  const objetivo = conVoz ? clip.pausa_inicio + da + clip.pausa_final : 0;
-
-  // Ajuste de la toma a su voz: solo si hay voz con la que medir.
-  let plan = null;
-  if (conVoz && ajuste && clip.ajuste) {
-    const pausas = pausasDeToma(ctx, clip.escena, video, dvToma)
-      .map(([a, b]) => [Math.max(a, vi) - vi, Math.min(b, vf) - vi])
-      .filter(([a, b]) => b - a > 0.05);
-    plan = planAjuste(dv, pausas, objetivo);
-  }
-  const dvAjustado = plan ? plan.salida : dv;
-  const total = Math.max(dvAjustado, objetivo);
-
-  return {
-    clip, video, audio, alineacion,
-    narrada: !!(escena && escena.narracion.trim() !== ''),
-    vozApagada: clip.voz === false,
-    conVoz, dv, da, vi, vf, ai, af, recortaVideo, recortaVoz, objetivo, plan, dvAjustado, total,
-    congelar: Math.max(0, total - dvAjustado),
-  };
-}
-
-// Subtítulos de un clip, en segundos del video final (inicio = dónde empieza el clip).
-function subtitulosDeClip(p, inicio, duracion, reemplazos) {
-  const c = p.clip;
-  if (c.subtitulos) {
-    return c.subtitulos
-      .filter((s) => s.ini < duracion && s.texto.trim())
-      .map((s) => ({ texto: s.texto.trim(), ini: inicio + s.ini, fin: inicio + Math.min(s.fin, duracion) }));
-  }
-  if (!p.conVoz || !existsSync(p.alineacion)) return [];
-  const datos = JSON.parse(readFileSync(p.alineacion, 'utf8'));
-  if (!datos.alignment) return [];
-  // Una palabra que cruza el corte de la voz va al clip donde cae su mitad.
-  const lista = palabras(datos.alignment)
-    .filter((w) => { const m = (w.ini + w.fin) / 2; return m >= p.ai && m < p.af; })
-    .map((w) => ({ ...w, ini: Math.max(0, w.ini - p.ai), fin: Math.min(p.af, w.fin) - p.ai }));
-  return bloques(lista, inicio + c.pausa_inicio).map((b) => ({ ...b, texto: aplicarReemplazos(b.texto, reemplazos) }));
-}
-
 const escaparRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Grafía con que se dice → palabra real, por palabra completa. Los más largos primero,
@@ -197,28 +137,194 @@ export function aplicarReemplazos(texto, reemplazos) {
   return t;
 }
 
-// Línea de tiempo estimada (sin codificar): dónde empieza y termina cada clip.
-export function estimarLinea(ctx, opciones = {}) {
-  let inicio = 0;
-  return ctx.edicion.clips.map((c) => {
-    const p = planClip(ctx, c, opciones);
-    const fila = { id: c.id, escena: c.escena, inicio, fin: inicio + p.total, duracion: p.total, voz: p.conVoz ? p.da : 0, congelado: p.congelar };
-    inicio += p.total;
-    return fila;
+// Subtítulos de una voz, en segundos del video final.
+function subtitulosDeVoz(x, reemplazos, total) {
+  const v = x.voz;
+  if (v.subtitulos) {
+    return v.subtitulos
+      .filter((s) => s.texto.trim() && x.inicio + s.ini < total)
+      .map((s) => ({ voz: v.id, texto: s.texto.trim(), ini: x.inicio + s.ini, fin: Math.min(total, x.inicio + s.fin), aMano: true }));
+  }
+  if (!x.existe || !existsSync(x.alineacion)) return [];
+  let datos;
+  try { datos = JSON.parse(readFileSync(x.alineacion, 'utf8')); } catch { return []; }
+  if (!datos.alignment) return [];
+  // Una palabra que cruza el corte de la voz va a la voz donde cae su mitad.
+  const lista = palabras(datos.alignment)
+    .filter((w) => { const m = (w.ini + w.fin) / 2; return m >= x.ai && m < x.af; })
+    .map((w) => ({ ...w, ini: Math.max(0, w.ini - x.ai), fin: Math.min(x.af, w.fin) - x.ai }));
+  return bloques(lista, x.inicio).map((b) => ({ voz: v.id, ...b, texto: aplicarReemplazos(b.texto, reemplazos) }));
+}
+
+// Pone clips y voces en la línea de tiempo. `duraciones` (opcional) reemplaza
+// la duración calculada de cada clip por la real del clip ya codificado.
+function ubicar(m, reemplazos, duraciones) {
+  let t = 0;
+  for (const f of m.clips) {
+    if (duraciones && duraciones.has(f.id)) f.total = duraciones.get(f.id);
+    f.inicio = t;
+    f.fin = t + f.total;
+    t = f.fin;
+  }
+  const inicioDe = new Map(m.clips.map((f) => [f.id, f.inicio]));
+  for (const x of m.voces) {
+    x.inicio = (x.voz.clip ? inicioDe.get(x.voz.clip) : 0) + x.voz.en;
+    x.fin = x.inicio + x.da;
+  }
+  m.total = t;
+  m.subtitulos = m.voces
+    .flatMap((x) => subtitulosDeVoz(x, reemplazos, m.total))
+    .sort((a, b) => a.ini - b.ini);
+}
+
+// Hace todas las cuentas del montaje sin codificar nada.
+// Devuelve { clips, voces, subtitulos, total, avisos }.
+export function calcularMontaje(ctx, { ajuste = true } = {}) {
+  const { edicion, rutas, guion } = ctx;
+  const voces = edicion.voces.map((v) => {
+    const audio = join(rutas.audio, v.escena + '.mp3');
+    const alineacion = join(rutas.audio, v.escena + '.json');
+    let existe = existsSync(audio);
+    let ai = 0;
+    let af = 0;
+    let daToma = 0;
+    if (existe) {
+      daToma = ctx.medir(audio).duracion;
+      ai = acotar(v.entrada, 0, daToma);
+      af = acotar(v.salida ?? daToma, 0, daToma);
+      if (af - ai < CLIP_MINIMO) existe = false;
+    }
+    const escena = guion.escenas.find((e) => e.id === v.escena);
+    return {
+      voz: v, id: v.id, escena: v.escena, audio, alineacion,
+      existe, narrada: !!(escena && escena.narracion.trim() !== ''),
+      ai, af, da: existe ? af - ai : 0, daToma,
+      recorta: existe && (ai > 0.001 || af < daToma - 0.001),
+    };
   });
+
+  const clips = edicion.clips.map((c) => {
+    const video = join(rutas.video, c.escena + '.mp4');
+    const dvToma = ctx.medir(video).duracion;
+    const vi = acotar(c.entrada, 0, dvToma);
+    const vf = acotar(c.salida ?? dvToma, 0, dvToma);
+    const dv = vf - vi;
+    if (dv < CLIP_MINIMO) throw new Error(`el clip ${c.id} queda vacío: entrada ${vi.toFixed(2)} s y salida ${vf.toFixed(2)} s de una toma de ${dvToma.toFixed(2)} s`);
+    // La toma se ajusta a sus voces vinculadas: tiene que durar hasta que termine
+    // la última, más la pausa final.
+    const vinculadas = voces.filter((x) => x.voz.clip === c.id && x.existe);
+    const objetivo = vinculadas.length ? Math.max(...vinculadas.map((x) => x.voz.en + x.da)) + c.pausa_final : 0;
+    let plan = null;
+    if (vinculadas.length && ajuste && c.ajuste) {
+      const pausas = pausasDeToma(ctx, c.escena, video, dvToma)
+        .map(([a, b]) => [Math.max(a, vi) - vi, Math.min(b, vf) - vi])
+        .filter(([a, b]) => b - a > 0.05);
+      plan = planAjuste(dv, pausas, objetivo);
+    }
+    const dvAjustado = plan ? plan.salida : dv;
+    const total = Math.max(dvAjustado, objetivo);
+    return {
+      clip: c, id: c.id, escena: c.escena, video,
+      vi, vf, dv, dvToma, recortaVideo: vi > 0.001 || vf < dvToma - 0.001,
+      objetivo, plan, dvAjustado, total, congelar: Math.max(0, total - dvAjustado),
+      voces: vinculadas.map((x) => x.id), transicion: c.transicion,
+    };
+  });
+
+  const m = { clips, voces, subtitulos: [], total: 0, avisos: [] };
+  ubicar(m, edicion.reemplazos);
+
+  // Una voz que termina después del último cuadro alarga el final congelándolo.
+  const finVoz = Math.max(0, ...voces.filter((x) => x.existe).map((x) => x.fin));
+  if (clips.length && finVoz > m.total + 0.01) {
+    const u = clips[clips.length - 1];
+    const extra = finVoz - m.total;
+    u.total += extra;
+    u.congelar += extra;
+    u.alargado = extra;
+    ubicar(m, edicion.reemplazos);
+    m.avisos.push(`la voz termina ${extra.toFixed(1)} s después del último cuadro: se congela el final de ${u.id}`);
+  }
+
+  const sonando = voces.filter((x) => x.existe).sort((a, b) => a.inicio - b.inicio);
+  for (let i = 1; i < sonando.length; i++) {
+    if (sonando[i].inicio < sonando[i - 1].fin - 0.05) {
+      m.avisos.push(`las voces ${sonando[i - 1].id} y ${sonando[i].id} se pisan ${(sonando[i - 1].fin - sonando[i].inicio).toFixed(1)} s`);
+    }
+  }
+  for (const x of voces) {
+    if (!x.existe && x.narrada) m.avisos.push(`la voz ${x.id} no tiene audio (genera la voz de la escena ${x.escena})`);
+  }
+  return m;
+}
+
+// Segundo del clip (en el video) en que se ve el segundo `t` de su toma,
+// siguiendo el ajuste de pausas.
+export function localDeToma(f, t) {
+  const u = Math.min(Math.max(t - f.vi, 0), f.dv);
+  if (!f.plan || !f.plan.tramos.length) return u;
+  return f.plan.tramos.reduce((s, tr) => s + tr.k * Math.min(Math.max(u - tr.a, 0), tr.b - tr.a), 0);
+}
+
+// Para quien solo necesita las filas de la línea de tiempo (CLI revisar).
+export function estimarLinea(ctx, opciones = {}) {
+  const m = calcularMontaje(ctx, opciones);
+  return m.clips.map((f) => ({
+    id: f.id, escena: f.escena, inicio: f.inicio, fin: f.fin, duracion: f.total,
+    voz: f.voces.length ? m.voces.filter((x) => f.voces.includes(x.id)).reduce((s, x) => s + x.da, 0) : 0,
+    congelado: f.congelar,
+  }));
 }
 
 function podarClips(dir, usados) {
   const viejos = readdirSync(dir)
-    .filter((f) => f.endsWith('.mp4') && !usados.has(f))
+    .filter((f) => (f.endsWith('.mp4') || f.endsWith('.m4a')) && !usados.has(f))
     .map((f) => ({ f, t: statSync(join(dir, f)).mtimeMs }))
     .sort((a, b) => b.t - a.t)
     .slice(CLIPS_GUARDADOS);
   for (const { f } of viejos) { try { unlinkSync(join(dir, f)); } catch { /* en uso */ } }
 }
 
+// Codifica en `destino` si no existe ya: escribe en un temporal y lo renombra.
+function codificar(ff, destino, args) {
+  exigirNoEnlace(destino);
+  if (existsSync(destino)) return;
+  const tmp = destino.replace(/(\.\w+)$/, '.tmp$1');
+  exigirNoEnlace(tmp);
+  ffmpeg(ff, [...args, tmp]);
+  renameSync(tmp, destino);
+}
+
+// La pista de voz entera: cada voz en su segundo, mezcladas.
+function pistaDeVoz(ctx, m, dir, usados) {
+  const sonando = m.voces.filter((x) => x.existe && x.inicio < m.total);
+  const entradas = [];
+  const filtros = [];
+  sonando.forEach((x, k) => {
+    entradas.push(...(x.recorta ? ['-ss', x.ai.toFixed(3), '-t', x.da.toFixed(3), ...entradaMp3(x.audio)] : entradaMp3(x.audio)));
+    const ms = Math.max(0, Math.round(x.inicio * 1000));
+    filtros.push(`[${k}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=${ms}|${ms}[a${k}]`);
+  });
+  const total = m.total.toFixed(3);
+  let grafo;
+  if (!sonando.length) {
+    entradas.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
+    grafo = `[0:a]atrim=0:${total}[a]`;
+  } else if (sonando.length === 1) {
+    grafo = `${filtros[0]};[a0]apad,atrim=0:${total}[a]`;
+  } else {
+    const etiquetas = sonando.map((_, k) => `[a${k}]`).join('');
+    grafo = `${filtros.join(';')};${etiquetas}amix=inputs=${sonando.length}:normalize=0:dropout_transition=0,apad,atrim=0:${total}[a]`;
+  }
+  const nombre = `voz-${clave({ v: 2, voces: sonando.map((x) => [huella(x.audio), x.ai, x.da, x.inicio.toFixed(3)]), total })}.m4a`;
+  const destino = join(dir, nombre);
+  codificar(ctx.ff.bin, destino, [...entradas, '-filter_complex', grafo, '-map', '[a]', '-t', total, '-c:a', 'aac', '-b:a', '160k', '-ar', '48000']);
+  usados.add(nombre);
+  return destino;
+}
+
 // Arma el video. opciones: nombre, subtitulos, escenario, ajuste, borrador.
-// Devuelve { mp4, srt, filas, linea, total, medida }.
+// Devuelve { mp4, srt, montaje, total, medida, ... }.
 export async function montar(ctx, opciones = {}) {
   const o = { nombre: 'tutorial', subtitulos: true, escenario: true, ajuste: true, borrador: false, ...opciones };
   const { ff, guion: g, rutas, edicion, W, H } = ctx;
@@ -238,80 +344,50 @@ export async function montar(ctx, opciones = {}) {
     exigirCarpetaPropia(rutas.raiz, clips);
     exigirCarpetaPropia(rutas.raiz, rutas.salida);
 
+    const m = calcularMontaje(ctx, o);
     // Con escenario el clip es intermedio (se vuelve a codificar al componer):
     // se guarda casi sin pérdida para que el texto de la interfaz no se ensucie.
     const crf = o.borrador ? '23' : (conEscenario ? '12' : '20');
     const preset = o.borrador ? 'ultrafast' : 'veryfast';
-
-    const filas = [];
-    const subtitulos = [];
-    const duraciones = [];
-    const archivos = [];
     const usados = new Set();
-    let inicio = 0;
+    const archivos = [];
+    const reales = new Map();
 
-    for (const c of edicion.clips) {
-      const p = planClip(ctx, c, o);
-      const ajuste = p.plan ? filtroAjuste(p.plan, FPS) : null;
+    for (const f of m.clips) {
+      const ajuste = f.plan ? filtroAjuste(f.plan, FPS) : null;
       const vf = `[0:v]${ajuste ? ajuste + ',' : ''}scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}`
-        + (p.congelar > 0.01 ? `,tpad=stop_mode=clone:stop_duration=${p.congelar.toFixed(3)}` : '')
+        + (f.congelar > 0.01 ? `,tpad=stop_mode=clone:stop_duration=${f.congelar.toFixed(3)}` : '')
         + ',format=yuv420p[v]';
-      const retraso = Math.round(c.pausa_inicio * 1000);
-      const af = p.conVoz
-        ? `[1:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${retraso}|${retraso},apad,atrim=0:${p.total.toFixed(3)}[a]`
-        : `[1:a]atrim=0:${p.total.toFixed(3)}[a]`;
-      const entradaVideo = p.recortaVideo ? ['-ss', p.vi.toFixed(3), '-t', p.dv.toFixed(3), ...entradaMp4(p.video)] : entradaMp4(p.video);
-      const entradaAudio = !p.conVoz ? ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']
-        : p.recortaVoz ? ['-ss', p.ai.toFixed(3), '-t', p.da.toFixed(3), ...entradaMp3(p.audio)] : entradaMp3(p.audio);
-
-      const nombre = `${c.id}-${clave({
-        v: 1, video: huella(p.video), audio: p.conVoz ? huella(p.audio) : null,
-        entradaVideo, entradaAudio, vf, af, total: p.total.toFixed(3), crf, preset,
-      })}.mp4`;
+      const entradaVideo = f.recortaVideo ? ['-ss', f.vi.toFixed(3), '-t', f.dv.toFixed(3), ...entradaMp4(f.video)] : entradaMp4(f.video);
+      const nombre = `${f.id}-${clave({ v: 2, video: huella(f.video), entradaVideo, vf, total: f.total.toFixed(3), crf, preset })}.mp4`;
       const clip = join(clips, nombre);
-      exigirNoEnlace(clip);
-      if (!existsSync(clip)) {
-        const tmp = clip.replace(/\.mp4$/, '.tmp.mp4');
-        exigirNoEnlace(tmp);
-        ffmpeg(ff.bin, [
-          ...entradaVideo, ...entradaAudio,
-          '-filter_complex', `${vf};${af}`,
-          '-map', '[v]', '-map', '[a]', '-t', p.total.toFixed(3),
-          '-c:v', 'libx264', '-preset', preset, '-crf', crf,
-          '-c:a', 'aac', '-b:a', '160k', '-ar', '48000',
-          tmp,
-        ]);
-        renameSync(tmp, clip);
-      }
+      codificar(ff.bin, clip, [
+        ...entradaVideo,
+        '-filter_complex', vf, '-map', '[v]', '-an', '-t', f.total.toFixed(3),
+        '-c:v', 'libx264', '-preset', preset, '-crf', crf,
+      ]);
       usados.add(nombre);
       archivos.push(clip);
-      const real = ctx.medir(clip).duracion;
-
-      subtitulos.push(...subtitulosDeClip(p, inicio, real, edicion.reemplazos));
-      filas.push({ ...p, id: c.id, escena: c.escena, real, inicio });
-      duraciones.push(real);
-      inicio += real;
+      reales.set(f.id, ctx.medir(clip).duracion);
     }
+    // Las voces y los subtítulos se ubican con la duración real de cada clip.
+    ubicar(m, edicion.reemplazos, reales);
+    const voz = pistaDeVoz(ctx, m, clips, usados);
     podarClips(clips, usados);
-
-    const lista = join(rutas.trabajo, 'concat.txt');
-    exigirNoEnlace(lista);
-    writeFileSync(lista, archivos.map(lineaConcat).join('\n') + '\n');
 
     const mp4 = join(rutas.salida, o.nombre + '.mp4');
     const srtArchivo = join(rutas.salida, o.nombre + '.srt');
-    const conSubtitulos = o.subtitulos && subtitulos.length > 0;
     exigirNoEnlace(mp4);
     exigirNoEnlace(srtArchivo);
-    if (conSubtitulos) writeFileSync(srtArchivo, srt(subtitulos));
+    const conSubtitulos = o.subtitulos && m.subtitulos.length > 0;
+    if (conSubtitulos) writeFileSync(srtArchivo, srt(m.subtitulos));
     const pistaSubtitulos = (indice) => (conSubtitulos
       ? { entrada: ['-i', srtArchivo], map: ['-map', `${indice}:s`], codec: ['-c:s', 'mov_text', '-metadata:s:s:0', 'language=' + (g.idioma_subtitulos || 'spa')] }
       : { entrada: [], map: [], codec: [] });
 
     let medida;
     if (conEscenario) {
-      // Video: los clips por separado, compuestos sobre el escenario.
-      // Audio: los mismos clips por el demuxer concat, sin recodificar.
+      // Video: los clips por separado, compuestos sobre el escenario. Audio: la pista de voz.
       const geo = geometria(W, H);
       const dirEscenario = join(rutas.trabajo, 'escenario');
       mkdirSync(dirEscenario, { recursive: true });
@@ -320,8 +396,8 @@ export async function montar(ctx, opciones = {}) {
       const laminas = await dibujarLaminas(dirEscenario, geo, textoBarra(g));
       const n = archivos.length;
       let grafo = filtroEscenario({
-        n, duraciones, total: inicio, geo, anchoClip: W, altoClip: H, fps: FPS,
-        transiciones: edicion.clips.map((c) => c.transicion),
+        n, duraciones: m.clips.map((f) => f.total), total: m.total, geo, anchoClip: W, altoClip: H, fps: FPS,
+        transiciones: m.clips.map((f) => f.transicion),
       });
       let salidaVideo = '[v]';
       if (o.borrador) {
@@ -332,11 +408,11 @@ export async function montar(ctx, opciones = {}) {
       ffmpeg(ff.bin, [
         ...archivos.flatMap(entradaMp4),
         '-i', laminas.fondo, '-i', laminas.marco, '-i', laminas.mascara,
-        ...SOLO_ARCHIVOS, '-f', 'concat', '-safe', '0', '-i', lista,
+        ...SOLO_ARCHIVOS, '-i', voz,
         ...s.entrada,
         '-filter_complex', grafo,
         '-map', salidaVideo, '-map', `${n + 3}:a`, ...s.map,
-        '-t', inicio.toFixed(3),
+        '-t', m.total.toFixed(3),
         '-c:v', 'libx264', '-preset', o.borrador ? 'ultrafast' : 'fast', '-crf', o.borrador ? '28' : '18', ...COLOR_BT709,
         '-c:a', 'copy', ...s.codec,
         '-movflags', '+faststart',
@@ -344,11 +420,15 @@ export async function montar(ctx, opciones = {}) {
       ]);
       medida = o.borrador ? `${BORRADOR.w}x${BORRADOR.h} con escenario (borrador)` : `${LIENZO.w}x${LIENZO.h} con escenario`;
     } else {
-      const s = pistaSubtitulos(1);
+      const lista = join(rutas.trabajo, 'concat.txt');
+      exigirNoEnlace(lista);
+      writeFileSync(lista, archivos.map(lineaConcat).join('\n') + '\n');
+      const s = pistaSubtitulos(2);
       ffmpeg(ff.bin, [
         ...SOLO_ARCHIVOS, '-f', 'concat', '-safe', '0', '-i', lista,
+        ...SOLO_ARCHIVOS, '-i', voz,
         ...s.entrada,
-        '-map', '0:v', '-map', '0:a', ...s.map,
+        '-map', '0:v', '-map', '1:a', ...s.map,
         '-c:v', 'copy', '-c:a', 'copy', ...s.codec,
         '-movflags', '+faststart',
         mp4,
@@ -356,13 +436,17 @@ export async function montar(ctx, opciones = {}) {
       medida = `${W}x${H}` + (o.borrador ? ' (borrador)' : '');
     }
 
-    const linea = filas.map((f) => ({ id: f.id, escena: f.escena, inicio: f.inicio, fin: f.inicio + f.real, duracion: f.real }));
     const archivoLinea = join(rutas.trabajo, o.nombre + '.linea.json');
     exigirNoEnlace(archivoLinea);
-    writeFileSync(archivoLinea, JSON.stringify({ revision: edicion.revision, total: inicio, clips: linea }, null, 2));
+    writeFileSync(archivoLinea, JSON.stringify({
+      revision: edicion.revision,
+      total: m.total,
+      clips: m.clips.map((f) => ({ id: f.id, escena: f.escena, inicio: f.inicio, fin: f.fin })),
+      voces: m.voces.filter((x) => x.existe).map((x) => ({ id: x.id, escena: x.escena, inicio: x.inicio, fin: x.fin })),
+    }, null, 2));
     return {
-      mp4, srt: conSubtitulos ? srtArchivo : null, nSubtitulos: subtitulos.length,
-      filas, linea, total: inicio, medida, conEscenario,
+      mp4, srt: conSubtitulos ? srtArchivo : null, nSubtitulos: m.subtitulos.length,
+      montaje: m, total: m.total, medida, conEscenario, fundido: FUNDIDO,
     };
   } finally {
     soltar();

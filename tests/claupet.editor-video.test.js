@@ -44,6 +44,17 @@ test("el manifiesto declara el servidor y el especialista dentro de los límites
   }
 });
 
+test("la clave de ElevenLabs es un ajuste secreto que solo va por el entorno", () => {
+  const ajuste = (manifest.settings || []).find((x) => x.key === "elevenlabsKey");
+  assert.ok(ajuste, "falta el ajuste");
+  assert.equal(ajuste.type, "secret");
+  assert.equal(ajuste.default, undefined);
+  const servidor = manifest.mcp["tutorial-editor"];
+  assert.equal(servidor.env.ELEVENLABS_API_KEY, "{setting:elevenlabsKey}");
+  assert.ok(!servidor.args.some((a) => a.includes("{setting:")), "una clave nunca va en los argumentos");
+  assert.ok((manifest.permissions || []).includes("network:api.elevenlabs.io"));
+});
+
 test("el paquete no lleva los archivos propios de Claude Code", () => {
   assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".claude-plugin")));
   assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".mcp.json")));
@@ -94,7 +105,7 @@ test("el servidor MCP arranca y lista las herramientas del editor", async () => 
     const ini = await s.llamar("initialize", { protocolVersion: "2025-06-18" });
     assert.equal(ini.result.serverInfo.name, "tutorial-studio-editor");
     const lista = (await s.llamar("tools/list", {})).result.tools.map((t) => t.name);
-    for (const t of ["timeline_read", "voice_words", "clip_update", "clip_split", "clip_move", "clip_add", "clip_remove", "replacements_set", "render", "frame_capture", "editor_open"]) {
+    for (const t of ["timeline_read", "voice_words", "clip_update", "clip_split", "clip_move", "clip_add", "clip_remove", "voice_add", "voice_update", "voice_split", "voice_remove", "replacements_set", "voice_settings", "render", "frame_capture", "editor_open"]) {
       assert.ok(lista.includes(t), `falta ${t}`);
     }
   } finally {
@@ -119,7 +130,7 @@ test("edita el montaje con control de revisión y rechaza lo que no corresponde"
     assert.ok(r.error);
     assert.match(r.texto, /cambió mientras tanto/);
 
-    r = await s.herramienta("clip_split", { project: "tutoriales/demo", revision: 1, id: "uno", at: 2, voice_at: 0.5 });
+    r = await s.herramienta("clip_split", { project: "tutoriales/demo", revision: 1, id: "uno", at: 2 });
     assert.ok(!r.error, r.texto);
     const edicion = JSON.parse(fs.readFileSync(path.join(proyecto, "edicion.json"), "utf8"));
     assert.deepEqual(edicion.clips.map((c) => c.id), ["uno", "uno-b", "dos"]);
@@ -128,6 +139,13 @@ test("edita el montaje con control de revisión y rechaza lo que no corresponde"
     r = await s.herramienta("clip_update", { project: "tutoriales/demo", revision: "2", id: "uno" });
     assert.ok(r.error);
     assert.match(r.texto, /revision/);
+
+    r = await s.herramienta("voice_settings", { project: "tutoriales/demo", scene: "dos", speed: 0.9, style: 0.3 });
+    assert.ok(!r.error, r.texto);
+    const guion = JSON.parse(fs.readFileSync(path.join(proyecto, "guion.json"), "utf8"));
+    assert.deepEqual(guion.escenas.find((e) => e.id === "dos").voz_ajustes, { velocidad: 0.9, estilo: 0.3 });
+    r = await s.herramienta("voice_settings", { project: "tutoriales/demo", speed: 3 });
+    assert.ok(r.error);
 
     r = await s.herramienta("clip_remove", { project: path.join(fuera, "tutoriales", "demo"), revision: 0, id: "uno" });
     assert.ok(r.error);

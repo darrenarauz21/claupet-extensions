@@ -6,18 +6,26 @@
 // persona desde el editor. Cada cambio pide la `revision` que se leyó: si el
 // archivo cambió entre medio, falla en vez de pisar el cambio del otro.
 //
+// Dos pistas: video (clips, en orden) y voz (voces, vinculadas a un clip o
+// libres en un segundo del video).
+//
 // Sin dependencias: solo Node y los módulos de scripts/lib. Renderizar y
 // capturar cuadros necesitan lo que instala preparar.mjs (ffmpeg y Chromium).
 //
 // Herramientas:
-//   timeline_read    escenas, clips, línea de tiempo estimada y estado del render
+//   timeline_read    escenas, pistas, línea de tiempo, subtítulos y avisos
 //   voice_words      palabras de la voz de una escena, con su tiempo
-//   clip_update      recortar, tramo de voz, transición, pausas, ajuste, subtítulos
+//   clip_update      recortar la toma, ajuste, transición, pausa final
 //   clip_split       partir un clip en dos
 //   clip_move        cambiar un clip de lugar
-//   clip_add         agregar una escena (o repetirla) como clip
-//   clip_remove      sacar un clip
+//   clip_add         agregar una escena al video (con su voz o sin ella)
+//   clip_remove      sacar un clip (con sus voces o dejándolas libres)
+//   voice_add        poner la voz de una escena en un clip o en un segundo del video
+//   voice_update     recortar la voz, moverla, vincularla o soltarla, subtítulos a mano
+//   voice_split      partir una voz en dos
+//   voice_remove     sacar una voz
 //   replacements_set grafías fonéticas → palabra real en los subtítulos
+//   voice_settings   cómo suena la voz (voz, velocidad, tono) del proyecto o de una escena
 //   render           borrador rápido o video final
 //   frame_capture    un cuadro del video o de una toma, como imagen
 //   editor_open      abre la página del editor en el navegador
@@ -28,13 +36,16 @@ import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { compactar, guardarEdicion, leerEdicion } from '../scripts/lib/edicion.mjs';
-import { abrirProyecto, entradaMp4 } from '../scripts/lib/montaje.mjs';
-import { actualizarClip, agregarClip, fijarReemplazos, moverClip, partirClip, quitarClip } from '../scripts/lib/operaciones.mjs';
+import { abrirProyecto, calcularMontaje, entradaMp4, localDeToma } from '../scripts/lib/montaje.mjs';
+import {
+  actualizarClip, actualizarVoz, agregarClip, agregarVoz, fijarReemplazos, moverClip, partirClip, partirVoz, quitarClip, quitarVoz,
+} from '../scripts/lib/operaciones.mjs';
 import { NOMBRE_VALIDO, estadoRender, lanzarRender, palabrasDeEscena, vistaProyecto } from '../scripts/lib/proyecto.mjs';
 import { abrirEditor, abrirNavegador, cerrarEditores } from '../scripts/lib/servidor-editor.mjs';
+import { guardarAjustesVoz, resumenVoces } from '../scripts/lib/voces.mjs';
 import { archivoDelProyecto, estaDentro, worktreeGit } from '../scripts/lib/seguro.mjs';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const ANCHO_CAPTURA = 960;
 const PREPARAR = fileURLToPath(new URL('../scripts/preparar.mjs', import.meta.url));
 
@@ -43,141 +54,149 @@ class ErrorUsuario extends Error {}
 // --- Esquemas -----------------------------------------------------------------
 
 const PROYECTO = { type: 'string', description: 'Carpeta del proyecto (la que tiene guion.json), por ejemplo tutoriales/<slug>. Tiene que estar en la carpeta de trabajo de la sesión o, si la sesión es un worktree de git, en la carpeta principal del repositorio, donde se busca una ruta relativa que no esté en la copia.' };
-const REVISION = { type: 'integer', minimum: 0, description: 'La "revision" que devolvió timeline_read. Si el archivo cambió desde entonces, el cambio falla y hay que volver a leer.' };
-const ID = { type: 'string', description: 'id del clip.' };
+const REVISION = { type: 'integer', minimum: 0, description: 'La "revision" que devolvió timeline_read (o el último cambio). Si el archivo cambió desde entonces, el cambio falla y hay que volver a leer.' };
+const ID_CLIP = { type: 'string', description: 'id del clip (pista de video).' };
+const ID_VOZ = { type: 'string', description: 'id de la voz (pista de voz).' };
+const ESCENA = { type: 'string', description: 'id de la escena del guion.' };
 const segundos = (d) => ({ type: 'number', minimum: 0, description: d });
+const conProyecto = (props, required) => ({ type: 'object', properties: { project: PROYECTO, ...props }, required: ['project', ...required] });
 
 const HERRAMIENTAS = [
   {
     name: 'timeline_read',
-    description: 'Lee el montaje de un tutorial: escenas del guion (con duración de la toma y de la voz), clips de edicion.json con todos sus valores, línea de tiempo estimada (inicio y fin de cada clip en el video) y si el borrador y el video final están al día. Úsala antes de cualquier cambio: da la "revision" que piden las demás.',
-    inputSchema: { type: 'object', properties: { project: PROYECTO }, required: ['project'] },
+    description: 'Lee el montaje: escenas del guion (duración de toma y de voz), la pista de video (clips en orden, con su tramo de toma y dónde caen en el video), la pista de voz (cada voz con su tramo de audio, si está vinculada a un clip o libre, y dónde suena), los subtítulos que salen y los avisos (voces que se pisan, voz sin audio). Úsala antes de cualquier cambio: da la "revision" que piden las demás.',
+    inputSchema: conProyecto({}, []),
   },
   {
     name: 'voice_words',
-    description: 'Palabras de la voz de una escena con su tiempo (s desde el inicio del audio). Sirve para elegir dónde cortar la voz (voice_start, voice_end, voice_at) y para escribir subtítulos a mano.',
-    inputSchema: { type: 'object', properties: { project: PROYECTO, scene: { type: 'string', description: 'id de la escena del guion.' } }, required: ['project', 'scene'] },
+    description: 'Palabras de la voz de una escena con su tiempo (s desde el inicio del audio). Sirve para elegir dónde cortar una voz (start, end, at de las herramientas voice_*) y para escribir subtítulos a mano.',
+    inputSchema: conProyecto({ scene: ESCENA }, ['scene']),
   },
   {
     name: 'clip_update',
-    description: 'Cambia un clip. Solo se tocan los campos que se pasan. Los tiempos de start/end son segundos de la TOMA (video/<escena>.mp4) y los de voice_start/voice_end, segundos de la VOZ (audio/<escena>.mp3).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: PROYECTO,
-        revision: REVISION,
-        id: ID,
-        start: segundos('Dónde empieza el clip dentro de la toma.'),
-        end: { type: ['number', 'null'], minimum: 0, description: 'Dónde termina dentro de la toma; null = hasta el final.' },
-        voice: { type: 'boolean', description: 'false = el clip va sin voz; true = con voz (y los tramos de voz vuelven a completos si no se pasan).' },
-        voice_start: segundos('Dónde empieza el tramo de voz.'),
-        voice_end: { type: ['number', 'null'], minimum: 0, description: 'Dónde termina el tramo de voz; null = hasta el final.' },
-        fit: { type: 'boolean', description: 'Ajustar la toma a la duración de su voz acortando o alargando sus pausas.' },
-        transition: { type: 'string', enum: ['fundido', 'corte'], description: 'Cómo entra este clip.' },
-        pause_before: { type: 'number', minimum: 0, maximum: 10, description: 's de imagen antes de que empiece a hablar (0.4 por defecto).' },
-        pause_after: { type: 'number', minimum: 0, maximum: 10, description: 's de imagen después de la última palabra (0.8 por defecto).' },
-        subtitles: {
-          type: ['array', 'null'],
-          description: 'Subtítulos a mano para este clip (s desde el inicio del clip); null vuelve a los generados de la voz.',
-          items: { type: 'object', properties: { start: { type: 'number' }, end: { type: 'number' }, text: { type: 'string' } }, required: ['start', 'end', 'text'] },
-        },
-      },
-      required: ['project', 'revision', 'id'],
-    },
+    description: 'Cambia un clip de video. Solo se tocan los campos que se pasan. start y end son segundos de la TOMA (video/<escena>.mp4).',
+    inputSchema: conProyecto({
+      revision: REVISION, id: ID_CLIP,
+      start: segundos('Dónde empieza el clip dentro de la toma.'),
+      end: { type: ['number', 'null'], minimum: 0, description: 'Dónde termina dentro de la toma; null = hasta el final.' },
+      fit: { type: 'boolean', description: 'Ajustar la toma a sus voces vinculadas acortando o alargando sus pausas.' },
+      transition: { type: 'string', enum: ['fundido', 'corte'], description: 'Cómo entra este clip.' },
+      pause_after: { type: 'number', minimum: 0, maximum: 10, description: 's de imagen después de la última palabra de sus voces vinculadas (0.8 por defecto).' },
+    }, ['revision', 'id']),
   },
   {
     name: 'clip_split',
-    description: 'Parte un clip en dos en un segundo de la toma. El segundo clip entra con corte. Si el clip tiene voz, voice_at dice en qué segundo de la voz se parte (búscalo con voice_words, en una pausa entre palabras). Los subtítulos a mano del clip se quitan.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: PROYECTO,
-        revision: REVISION,
-        id: ID,
-        at: segundos('Segundo de la toma donde se parte; tiene que quedar dentro del clip.'),
-        voice_at: segundos('Segundo de la voz donde se parte. Obligatorio si el clip tiene voz.'),
-        new_id: { type: 'string', description: 'id del segundo clip; por defecto <id>-b.' },
-      },
-      required: ['project', 'revision', 'id', 'at'],
-    },
+    description: 'Parte un clip de video en dos en un segundo de la TOMA, como una cuchilla: el segundo clip entra con corte, las voces vinculadas que suenan sobre el corte se parten con él y las que empiezan después pasan al clip nuevo.',
+    inputSchema: conProyecto({
+      revision: REVISION, id: ID_CLIP,
+      at: segundos('Segundo de la toma donde se parte; tiene que quedar dentro del clip.'),
+      new_id: { type: 'string', description: 'id del clip nuevo; por defecto <id>-b.' },
+    }, ['revision', 'id', 'at']),
   },
   {
     name: 'clip_move',
-    description: 'Mueve un clip a otra posición (0 = primero).',
-    inputSchema: { type: 'object', properties: { project: PROYECTO, revision: REVISION, id: ID, to_index: { type: 'integer', minimum: 0 } }, required: ['project', 'revision', 'id', 'to_index'] },
+    description: 'Mueve un clip a otra posición de la pista de video (0 = primero). Sus voces vinculadas se mueven con él; las libres se quedan en su segundo.',
+    inputSchema: conProyecto({ revision: REVISION, id: ID_CLIP, to_index: { type: 'integer', minimum: 0 } }, ['revision', 'id', 'to_index']),
   },
   {
     name: 'clip_add',
-    description: 'Agrega una escena del guion como clip nuevo, completa. Sirve para volver a poner una escena que se sacó o para repetirla.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: PROYECTO,
-        revision: REVISION,
-        scene: { type: 'string', description: 'id de la escena del guion.' },
-        id: { type: 'string', description: 'id del clip; por defecto el de la escena (o con sufijo si ya existe).' },
-        index: { type: 'integer', minimum: 0, description: 'Posición; por defecto al final.' },
-      },
-      required: ['project', 'revision', 'scene'],
-    },
+    description: 'Agrega una escena a la pista de video, completa. Con with_voice (por defecto true) agrega también su voz, vinculada.',
+    inputSchema: conProyecto({
+      revision: REVISION, scene: ESCENA,
+      id: { type: 'string', description: 'id del clip; por defecto el de la escena (o con sufijo si ya existe).' },
+      index: { type: 'integer', minimum: 0, description: 'Posición; por defecto al final.' },
+      with_voice: { type: 'boolean', description: 'Agregar también la voz de la escena, vinculada al clip (true por defecto).' },
+    }, ['revision', 'scene']),
   },
   {
     name: 'clip_remove',
-    description: 'Saca un clip del montaje. La toma y la voz no se borran. No se puede sacar el último clip.',
-    inputSchema: { type: 'object', properties: { project: PROYECTO, revision: REVISION, id: ID }, required: ['project', 'revision', 'id'] },
+    description: 'Saca un clip del video. Sus voces vinculadas se van con él, salvo con keep_voices, que las deja libres donde sonaban. Las tomas y el audio no se borran. No se puede sacar el último clip.',
+    inputSchema: conProyecto({ revision: REVISION, id: ID_CLIP, keep_voices: { type: 'boolean' } }, ['revision', 'id']),
+  },
+  {
+    name: 'voice_add',
+    description: 'Pone la voz de una escena en la pista de voz. Con clip, queda vinculada a ese clip y "at" son segundos desde el inicio del clip (0.4 por defecto). Sin clip, queda libre y "at" es el segundo del video. start y end recortan el audio.',
+    inputSchema: conProyecto({
+      revision: REVISION, scene: ESCENA,
+      clip: { type: 'string', description: 'id del clip al que se vincula; sin él, la voz queda libre.' },
+      at: segundos('Desde el inicio del clip (vinculada) o segundo del video (libre).'),
+      start: segundos('Dónde empieza dentro del audio.'),
+      end: { type: ['number', 'null'], minimum: 0, description: 'Dónde termina dentro del audio; null = hasta el final.' },
+      id: { type: 'string', description: 'id de la voz; por defecto el de la escena (o con sufijo).' },
+    }, ['revision', 'scene']),
+  },
+  {
+    name: 'voice_update',
+    description: 'Cambia una voz. start y end son segundos del AUDIO (audio/<escena>.mp3): corta en el hueco entre dos palabras (voice_words). at la mueve: segundos desde el inicio de su clip si está vinculada, o segundo del video si está libre. clip la vincula a otro clip o, con null, la deja libre, sin moverla de donde suena (salvo que también pases at). subtitles reemplaza sus subtítulos (s desde el inicio de la voz); null vuelve a los de la voz.',
+    inputSchema: conProyecto({
+      revision: REVISION, id: ID_VOZ,
+      start: segundos('Dónde empieza dentro del audio.'),
+      end: { type: ['number', 'null'], minimum: 0, description: 'Dónde termina dentro del audio; null = hasta el final.' },
+      at: segundos('Nueva posición (ver arriba).'),
+      clip: { type: ['string', 'null'], description: 'id del clip al que se vincula, o null para dejarla libre.' },
+      subtitles: {
+        type: ['array', 'null'],
+        description: 'Subtítulos a mano para esta voz (s desde el inicio de la voz); null vuelve a los generados.',
+        items: { type: 'object', properties: { start: { type: 'number' }, end: { type: 'number' }, text: { type: 'string' } }, required: ['start', 'end', 'text'] },
+      },
+    }, ['revision', 'id']),
+  },
+  {
+    name: 'voice_split',
+    description: 'Parte una voz en dos en un segundo de su AUDIO (búscalo con voice_words, entre dos palabras). La segunda parte sigue sonando donde sonaba; después se puede mover con voice_update.',
+    inputSchema: conProyecto({
+      revision: REVISION, id: ID_VOZ,
+      at: segundos('Segundo del audio donde se parte.'),
+      new_id: { type: 'string', description: 'id de la voz nueva; por defecto <id>-b.' },
+    }, ['revision', 'id', 'at']),
+  },
+  {
+    name: 'voice_remove',
+    description: 'Saca una voz del montaje. El audio no se borra.',
+    inputSchema: conProyecto({ revision: REVISION, id: ID_VOZ }, ['revision', 'id']),
   },
   {
     name: 'replacements_set',
     description: 'Fija la lista de reemplazos de los subtítulos generados: cómo se dice → cómo se escribe (p. ej. ["bakend", "backend"]). Reemplaza la lista entera.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: PROYECTO,
-        revision: REVISION,
-        pairs: { type: 'array', items: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2 } },
-      },
-      required: ['project', 'revision', 'pairs'],
-    },
+    inputSchema: conProyecto({
+      revision: REVISION,
+      pairs: { type: 'array', items: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 2 } },
+    }, ['revision', 'pairs']),
+  },
+  {
+    name: 'voice_settings',
+    description: 'Lee o cambia cómo suena la voz, guardado en guion.json: la voz de ElevenLabs (voice_id), la velocidad (0.7 a 1.2), la expresión (style, 0 a 1: más alto, más dramática; por encima de 0.4 suena a locutor de tráiler) y la estabilidad (stability, 0 a 1: más alto, más pareja). Sin scene cambia los del proyecto; con scene, los propios de esa escena (reset vuelve a los del proyecto). Sin campos, solo lee. No regenera el audio: eso lo hace generar_narracion (servidor voz) con estos ajustes, o la persona desde el editor, que además reubica los cortes.',
+    inputSchema: conProyecto({
+      scene: { type: 'string', description: 'id de la escena; sin él, los ajustes del proyecto.' },
+      voice_id: { type: ['string', 'null'], description: 'Voz de ElevenLabs; null quita la elección (usa la del plugin o la del proyecto).' },
+      speed: { type: 'number', minimum: 0.7, maximum: 1.2 },
+      style: { type: 'number', minimum: 0, maximum: 1 },
+      stability: { type: 'number', minimum: 0, maximum: 1 },
+      reset: { type: 'boolean', description: 'Con scene: quita los ajustes propios de la escena.' },
+    }, []),
   },
   {
     name: 'render',
-    description: 'Arma el video según la edición. draft=true (por defecto) hace salida/borrador.mp4 en 1280x720, rápido, para revisar; draft=false hace salida/tutorial.mp4 en 1920x1080. Solo rehace los clips que cambiaron. Devuelve la tabla del montaje y los avisos.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: PROYECTO,
-        draft: { type: 'boolean', description: 'Borrador rápido (true) o video final (false).' },
-        name: { type: 'string', description: 'Nombre del archivo de salida sin extensión; por defecto "borrador" o "tutorial".' },
-      },
-      required: ['project'],
-    },
+    description: 'Arma el video según la edición. draft=true (por defecto) hace salida/borrador.mp4 en 1280x720, rápido; draft=false hace salida/tutorial.mp4 en 1920x1080. Solo rehace los clips que cambiaron. Devuelve la tabla del montaje y los avisos. Si la persona tiene el editor abierto, ya ve los cambios en vivo: arma el final solo cuando lo pida.',
+    inputSchema: conProyecto({
+      draft: { type: 'boolean', description: 'Borrador rápido (true) o video final (false).' },
+      name: { type: 'string', description: 'Nombre del archivo de salida sin extensión; por defecto "borrador" o "tutorial".' },
+    }, []),
   },
   {
     name: 'frame_capture',
-    description: 'Devuelve un cuadro como imagen PNG para ver el resultado. Con "time": un segundo del video armado (el borrador, o el final con source="final"). Con "scene" y "take_time": un segundo de la toma cruda de esa escena, para elegir dónde cortar.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: PROYECTO,
-        time: segundos('Segundo del video armado.'),
-        source: { type: 'string', enum: ['draft', 'final'], description: 'Qué video armado: el borrador (por defecto) o el final.' },
-        scene: { type: 'string', description: 'id de la escena cuya toma cruda se mira.' },
-        take_time: segundos('Segundo de la toma cruda.'),
-      },
-      required: ['project'],
-    },
+    description: 'Devuelve un cuadro como imagen PNG. Con "time": un segundo del video armado (el borrador, o el final con source="final"). Con "scene" y "take_time": un segundo de la toma cruda de esa escena, para elegir dónde cortar.',
+    inputSchema: conProyecto({
+      time: segundos('Segundo del video armado.'),
+      source: { type: 'string', enum: ['draft', 'final'], description: 'Qué video armado: el borrador (por defecto) o el final.' },
+      scene: { type: 'string', description: 'id de la escena cuya toma cruda se mira.' },
+      take_time: segundos('Segundo de la toma cruda.'),
+    }, []),
   },
   {
     name: 'editor_open',
-    description: 'Abre el editor visual del montaje en el navegador de la persona (http://127.0.0.1, con una llave de acceso en el enlace). La página y estas herramientas cambian el mismo edicion.json y se ven en vivo los cambios del otro. Queda abierto mientras dure la sesión; si ya estaba abierto, devuelve el mismo enlace.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project: PROYECTO,
-        open_browser: { type: 'boolean', description: 'Abrir el navegador (true por defecto). Con false solo devuelve el enlace.' },
-      },
-      required: ['project'],
-    },
+    description: 'Abre el editor visual del montaje en el navegador de la persona (http://127.0.0.1, con un enlace de un solo uso). La página y estas herramientas cambian el mismo edicion.json y cada uno ve en vivo los cambios del otro. Queda abierto mientras dure la sesión.',
+    inputSchema: conProyecto({ open_browser: { type: 'boolean', description: 'Abrir el navegador (true por defecto). Con false solo devuelve el enlace.' } }, []),
   },
 ];
 
@@ -257,6 +276,14 @@ function leer(a) {
   catch (e) { throw e instanceof ErrorUsuario ? e : new ErrorUsuario(e.message); }
 }
 
+// El montaje calculado (dónde empieza cada clip): lo piden las operaciones que
+// mueven una voz entre "vinculada" y "libre" sin que cambie de lugar.
+function montajeDe(a) {
+  try { return calcularMontaje(abrirProyecto(carpeta(a))); }
+  catch (e) { throw e instanceof ErrorUsuario ? e : new ErrorUsuario(e.message); }
+}
+const iniciosDe = (m) => Object.fromEntries(m.clips.map((f) => [f.id, f.inicio]));
+
 // Aplica un cambio sobre la edición compacta y la guarda con control de revisión.
 // Los errores de lib/operaciones.mjs y de la validación llegan al agente tal cual.
 function cambiar(a, fn) {
@@ -266,17 +293,21 @@ function cambiar(a, fn) {
   try {
     const nota = fn(ed, guion) || '';
     const nueva = guardarEdicion(rutas, ed, guion, { revisionEsperada: a.revision });
-    return `OK revisión ${nueva.revision} · ${nueva.clips.length} clips: ${nueva.clips.map((c) => c.id).join(', ')}${nota ? '\n' + nota : ''}`;
+    const pistas = `${nueva.clips.length} clips (${nueva.clips.map((c) => c.id).join(', ')}) · ${nueva.voces.length} voces (${nueva.voces.map((v) => v.id).join(', ') || 'ninguna'})`;
+    const encabezado = nueva.sinCambios ? `Sin cambios: revisión ${nueva.revision}` : `OK revisión ${nueva.revision}`;
+    return `${encabezado} · ${pistas}${nota ? '\n' + nota : ''}`;
   } catch (e) {
     throw new ErrorUsuario(e.message);
   }
 }
 
+const escenasDe = (guion) => guion.escenas.map((e) => e.id);
+
 // --- Acciones -----------------------------------------------------------------
 
 function timelineRead(a) {
   const raiz = carpeta(a);
-  try { return JSON.stringify(vistaProyecto(raiz), null, 1); }
+  try { return JSON.stringify(vistaProyecto(raiz, { detalle: false }), null, 1); }
   catch (e) { throw new ErrorUsuario(e.message); }
 }
 
@@ -290,23 +321,61 @@ function voiceWords(a) {
 }
 
 const clipUpdate = (a) => cambiar(a, (ed) => actualizarClip(ed, a.id, {
-  entrada: a.start,
-  salida: a.end,
-  voz: a.voice,
-  voz_entrada: a.voice_start,
-  voz_salida: a.voice_end,
-  ajuste: a.fit,
-  transicion: a.transition,
-  pausa_inicio: a.pause_before,
-  pausa_final: a.pause_after,
-  subtitulos: a.subtitles == null ? a.subtitles : a.subtitles.map((s) => ({ ini: s.start, fin: s.end, texto: s.text })),
+  entrada: a.start, salida: a.end, ajuste: a.fit, transicion: a.transition, pausa_final: a.pause_after,
 }));
 
-const clipSplit = (a) => cambiar(a, (ed) => partirClip(ed, a.id, a.at, a.voice_at, a.new_id).nota);
+function clipSplit(a) {
+  // Dónde cae el corte dentro del clip, en el video: decide qué voces pasan al clip nuevo.
+  // Sin tomas o sin ffmpeg no se puede medir: el clip se parte igual y sus voces quedan en la primera parte.
+  let m = null;
+  try { m = montajeDe(a); } catch { m = null; }
+  const f = m ? m.clips.find((x) => x.id === a.id) : null;
+  const local = f ? localDeToma(f, a.at) : undefined;
+  // Las voces vinculadas que suenan sobre el corte se parten con el clip.
+  const voces = local === undefined ? [] : m.voces
+    .filter((x) => x.voz.clip === a.id && x.existe && x.voz.en < local - 0.05 && x.voz.en + x.da > local + 0.05)
+    .map((x) => ({ id: x.id, en: Math.round((x.ai + local - x.voz.en) * 1000) / 1000 }));
+  return cambiar(a, (ed) => partirClip(ed, a.id, a.at, { local, nuevoId: a.new_id, voces }).nota);
+}
+
 const clipMove = (a) => cambiar(a, (ed) => { moverClip(ed, a.id, a.to_index); });
-const clipAdd = (a) => cambiar(a, (ed, guion) => { agregarClip(ed, guion.escenas.map((e) => e.id), a.scene, a.id, a.index); });
-const clipRemove = (a) => cambiar(a, (ed) => { quitarClip(ed, a.id); });
+const clipAdd = (a) => cambiar(a, (ed, guion) => {
+  agregarClip(ed, escenasDe(guion), a.scene, { id: a.id, indice: a.index, conVoz: a.with_voice !== false });
+});
+function clipRemove(a) {
+  const inicios = a.keep_voices ? iniciosDe(montajeDe(a)) : undefined;
+  return cambiar(a, (ed) => { quitarClip(ed, a.id, { dejarVoces: !!a.keep_voices, inicios }); });
+}
+
+const voiceAdd = (a) => cambiar(a, (ed, guion) => {
+  agregarVoz(ed, escenasDe(guion), a.scene, { id: a.id, clip: a.clip, en: a.at, entrada: a.start, salida: a.end });
+});
+function voiceUpdate(a) {
+  const inicios = a.clip !== undefined ? iniciosDe(montajeDe(a)) : undefined;
+  return cambiar(a, (ed) => actualizarVoz(ed, a.id, {
+    entrada: a.start, salida: a.end, en: a.at, clip: a.clip,
+    subtitulos: a.subtitles == null ? a.subtitles : a.subtitles.map((s) => ({ ini: s.start, fin: s.end, texto: s.text })),
+  }, { inicios }));
+}
+const voiceSplit = (a) => cambiar(a, (ed) => partirVoz(ed, a.id, a.at, { nuevoId: a.new_id }).nota);
+const voiceRemove = (a) => cambiar(a, (ed) => { quitarVoz(ed, a.id); });
 const replacementsSet = (a) => cambiar(a, (ed) => { fijarReemplazos(ed, a.pairs); });
+
+function voiceSettings(a) {
+  const { guion, rutas } = leer(a);
+  if (a.scene !== undefined && !guion.escenas.some((e) => e.id === a.scene)) throw new ErrorUsuario(`"${a.scene}" no es una escena del guion.`);
+  const cambios = {};
+  if (a.voice_id !== undefined) cambios.voz = a.voice_id;
+  if (a.speed !== undefined) cambios.velocidad = a.speed;
+  if (a.style !== undefined) cambios.estilo = a.style;
+  if (a.stability !== undefined) cambios.estabilidad = a.stability;
+  if (a.reset) cambios.quitar = true;
+  if (Object.keys(cambios).length) {
+    try { guardarAjustesVoz(rutas, a.scene ?? null, cambios); } catch (e) { throw new ErrorUsuario(e.message); }
+  }
+  const r = resumenVoces(leerEdicion(rutas.raiz).guion);
+  return JSON.stringify(a.scene ? { escena: a.scene, ...r.escenas[a.scene], proyecto: r.proyecto } : r, null, 1);
+}
 
 // El render corre en otro proceso: puede tardar minutos y este servidor tiene
 // que seguir respondiendo mientras tanto.
@@ -352,20 +421,6 @@ function frameCapture(a) {
   ];
 }
 
-const ACCIONES = {
-  timeline_read: timelineRead,
-  voice_words: voiceWords,
-  clip_update: clipUpdate,
-  clip_split: clipSplit,
-  clip_move: clipMove,
-  clip_add: clipAdd,
-  clip_remove: clipRemove,
-  replacements_set: replacementsSet,
-  render,
-  frame_capture: frameCapture,
-  editor_open: editorOpen,
-};
-
 // El servidor de la página vive dentro de este proceso: se cierra con la sesión.
 async function editorOpen(a) {
   const raiz = carpeta(a);
@@ -376,6 +431,25 @@ async function editorOpen(a) {
   const abierto = a.open_browser !== false && abrirNavegador(url);
   return `Editor ${abierto ? 'abierto en el navegador' : 'listo'}: ${url}\nEl enlace sirve una sola vez y por diez minutos; para otra ventana, vuelve a llamar a editor_open. Se cierra al terminar la sesión.`;
 }
+
+const ACCIONES = {
+  timeline_read: timelineRead,
+  voice_words: voiceWords,
+  clip_update: clipUpdate,
+  clip_split: clipSplit,
+  clip_move: clipMove,
+  clip_add: clipAdd,
+  clip_remove: clipRemove,
+  voice_add: voiceAdd,
+  voice_update: voiceUpdate,
+  voice_split: voiceSplit,
+  voice_remove: voiceRemove,
+  replacements_set: replacementsSet,
+  voice_settings: voiceSettings,
+  render,
+  frame_capture: frameCapture,
+  editor_open: editorOpen,
+};
 
 // --- JSON-RPC 2.0 sobre stdio, un mensaje por línea (transporte stdio de MCP) ---
 
