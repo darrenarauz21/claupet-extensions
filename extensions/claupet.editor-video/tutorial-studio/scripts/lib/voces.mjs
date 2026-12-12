@@ -2,7 +2,7 @@
 //
 // Los ajustes viven en guion.json, porque dicen cómo se genera la voz (igual que
 // el texto de la narración):
-//   "voz": "<voice_id>", "voz_ajustes": { velocidad, estabilidad, estilo }   todo el proyecto
+//   "voz": "F4" | "M1" (Claupet) | "<voice_id>" (ElevenLabs), "voz_ajustes": { velocidad, estabilidad, estilo }   todo el proyecto
 //   escenas[i].voz y escenas[i].voz_ajustes                                  solo esa escena
 // /tutorial los usa al generar la voz y el editor al regenerarla.
 //
@@ -14,7 +14,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { compactar, guardarEdicion, leerEdicion } from './edicion.mjs';
-import { erroresAjustes, generarNarracion, reubicarCorte } from './elevenlabs.mjs';
+import { erroresAjustes, reubicarCorte } from './elevenlabs.mjs';
+import { generarVoz } from './motor-voz.mjs';
 import { exigirNoEnlace, tomarCandado } from './seguro.mjs';
 import { palabras } from './subtitulos.mjs';
 
@@ -59,7 +60,7 @@ export function guardarAjustesVoz(rutas, escena, cambios) {
     } else {
       if (cambios.voz !== undefined) {
         if (cambios.voz === null || cambios.voz === '') delete destino.voz;
-        else if (typeof cambios.voz !== 'string' || !VOZ_VALIDA.test(cambios.voz)) throw new Error('La voz no es un id válido de ElevenLabs.');
+        else if (typeof cambios.voz !== 'string' || !VOZ_VALIDA.test(cambios.voz)) throw new Error('La voz no es válida: F4 o M1 (Claupet) o un id de ElevenLabs.');
         else destino.voz = cambios.voz;
       }
       const ajustes = { ...(destino.voz_ajustes || {}) };
@@ -106,7 +107,7 @@ export async function regenerarVoces(raiz, escenas, alPaso) {
     const viejas = existsSync(tiempos) ? palabrasDe(tiempos) : [];
     alPaso({ escena: id, estado: 'generando', texto: `Generando ${e.narracion.trim().length} caracteres…` });
     try {
-      await generarNarracion({
+      await generarVoz({
         texto: e.narracion,
         salida,
         voice_id: ajustes.voz || undefined,
