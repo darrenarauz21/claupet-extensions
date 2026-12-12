@@ -55,6 +55,34 @@ test("la clave de ElevenLabs es un ajuste secreto que solo va por el entorno", (
   assert.ok((manifest.permissions || []).includes("network:api.elevenlabs.io"));
 });
 
+test("pide el permiso de voz para narrar con la voz de Claupet", () => {
+  assert.ok((manifest.permissions || []).includes("voice"));
+});
+
+test("las palabras de Claupet pasan a la alineación por carácter que lee el editor", async () => {
+  const lib = (f) => import(require("url").pathToFileURL(path.join(EXT, "tutorial-studio", "scripts", "lib", f)).href);
+  const { alineacionDesdePalabras } = await lib("voz-claupet.mjs");
+  const texto = "Hola mundo.\n\nOtra escena.";
+  const palabras = [
+    { text: "Hola", start: 0, end: 0.4 }, { text: "mundo.", start: 0.5, end: 1.1 },
+    { text: "Otra", start: 1.8, end: 2.1 }, { text: "escena.", start: 2.1, end: 2.8 },
+  ];
+  const a = alineacionDesdePalabras(texto, palabras);
+  assert.equal(a.characters.join(""), texto);
+  assert.equal(a.character_start_times_seconds[0], 0);
+  assert.equal(a.character_end_times_seconds[3], 0.4);
+  assert.equal(a.character_end_times_seconds.at(-1), 2.8);
+  // El editor la lee igual que la de ElevenLabs: cuatro palabras en dos escenas, cortadas en la pausa.
+  const fs2 = require("fs");
+  const archivo = path.join(fs2.mkdtempSync(path.join(os.tmpdir(), "voz-claupet-")), "uno.json");
+  fs2.writeFileSync(archivo, JSON.stringify({ texto, duracion: 2.8, alignment: a }));
+  const { leerNarracion, calcularCortes } = await lib("narracion.mjs");
+  const n = leerNarracion(archivo);
+  assert.deepEqual(n.palabras.map((p) => [p.texto, p.parrafo]), [["Hola", 0], ["mundo.", 0], ["Otra", 1], ["escena.", 1]]);
+  assert.equal(calcularCortes(n)[0].fin, 1.45);
+  assert.throws(() => alineacionDesdePalabras("una dos", [{ text: "una", start: 0, end: 1 }]), /2 palabras/);
+});
+
 test("el paquete no lleva los archivos propios de Claude Code", () => {
   assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".claude-plugin")));
   assert.ok(!fs.existsSync(path.join(EXT, "tutorial-studio", ".mcp.json")));
@@ -62,8 +90,8 @@ test("el paquete no lleva los archivos propios de Claude Code", () => {
 
 // --- Servidor MCP -------------------------------------------------------------
 
-function arrancar(cwd) {
-  const p = spawn(process.execPath, [SERVIDOR], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+function arrancar(cwd, env = process.env) {
+  const p = spawn(process.execPath, [SERVIDOR], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
   const esperando = new Map();
   readline.createInterface({ input: p.stdout }).on("line", (l) => {
     const m = JSON.parse(l);
@@ -105,7 +133,7 @@ test("el servidor MCP arranca y lista las herramientas del editor", async () => 
     const ini = await s.llamar("initialize", { protocolVersion: "2025-06-18" });
     assert.equal(ini.result.serverInfo.name, "tutorial-studio-editor");
     const lista = (await s.llamar("tools/list", {})).result.tools.map((t) => t.name);
-    for (const t of ["timeline_read", "voice_words", "clip_update", "clip_split", "clip_move", "clip_add", "clip_remove", "voice_add", "voice_update", "voice_split", "voice_remove", "replacements_set", "voice_settings", "render", "frame_capture", "editor_open"]) {
+    for (const t of ["timeline_read", "voice_words", "clip_update", "clip_split", "clip_move", "clip_add", "clip_remove", "voice_add", "voice_update", "voice_split", "voice_remove", "replacements_set", "voice_settings", "voice_generate", "render", "frame_capture", "editor_open"]) {
       assert.ok(lista.includes(t), `falta ${t}`);
     }
   } finally {
@@ -191,5 +219,27 @@ test("en un worktree de sesión, busca el proyecto en la carpeta principal del r
     await s.cerrar();
     fs.rmSync(base, { recursive: true, force: true });
     fs.rmSync(otro, { recursive: true, force: true });
+  }
+});
+
+test("voice_generate dice qué falta si no hay voz de Claupet ni clave de ElevenLabs", async () => {
+  const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "editor-video-"));
+  proyectoMinimo(raiz);
+  const env = { ...process.env };
+  delete env.CLAUPET_EXE;
+  delete env.ELEVENLABS_API_KEY;
+  const s = arrancar(raiz, env);
+  try {
+    await s.llamar("initialize", {});
+    let r = await s.herramienta("voice_generate", { project: "tutoriales/demo" });
+    assert.ok(r.error);
+    assert.match(r.texto, /voz de Claupet/);
+    r = await s.herramienta("voice_generate", { project: "tutoriales/demo", scenes: ["tres"] });
+    assert.ok(r.error);
+    assert.match(r.texto, /no es una escena/);
+    assert.ok(!fs.existsSync(path.join(raiz, "tutoriales", "demo", "audio", "uno.mp3")));
+  } finally {
+    await s.cerrar();
+    fs.rmSync(raiz, { recursive: true, force: true });
   }
 });

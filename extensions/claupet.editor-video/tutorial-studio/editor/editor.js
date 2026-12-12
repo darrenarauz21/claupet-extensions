@@ -771,7 +771,7 @@ function transcripcion(x) {
   return caja;
 }
 
-// ---- Cómo suena: voz, velocidad y tono (ElevenLabs) ---------------------------------
+// ---- Cómo suena: voz, velocidad y tono (Claupet o ElevenLabs) ------------------------------
 
 async function cargarVoz() {
   if (E.vozCargando) return;
@@ -822,13 +822,17 @@ function deslizador(etiqueta, valor, [min, max, paso], formato, extremos, alCamb
 function seccionComoSuena(escenaId) {
   const d = E.voz;
   if (!d) { cargarVoz(); return seccion('Cómo suena', el('p', { class: 'ayuda', text: 'Cargando…' })); }
-  if (d.hayClave) cargarVocesEleven();
+  if (d.hayClave || d.hayClaupet) cargarVocesEleven();
   const a = escenaId ? d.escenas[escenaId] : d.proyecto;
   if (!a) return null;
   const heredada = escenaId && !a.propios;
   const guardar = (cambios) => guardarVoz(escenaId, cambios);
   const lista = E.vocesEleven?.voces || [];
-  const opciones = [el('option', { value: '', selected: !a.voz, text: 'La del plugin' })];
+  // Claupet por defecto; ElevenLabs si se elige una de sus voces.
+  const motor = !a.voz ? d.motor : (d.vocesClaupet || []).includes(a.voz) ? 'claupet' : 'elevenlabs';
+  const claupet = motor === 'claupet';
+  const puede = claupet ? d.hayClaupet : d.hayClave;
+  const opciones = [el('option', { value: '', selected: !a.voz, text: d.motor === 'claupet' ? 'Por defecto (Claupet)' : 'La del plugin' })];
   for (const v of lista) opciones.push(el('option', { value: v.id, selected: a.voz === v.id, text: `${v.nombre}${v.idiomas.length ? ' · ' + v.idiomas.slice(0, 3).join(', ') : ''}` }));
   if (a.voz && !lista.some((v) => v.id === a.voz)) opciones.push(el('option', { value: a.voz, selected: true, text: a.voz }));
   const caracteres = escenaId ? (d.escenas[escenaId]?.caracteres || 0) : Object.values(d.escenas).reduce((s, x) => s + x.caracteres, 0);
@@ -838,22 +842,23 @@ function seccionComoSuena(escenaId) {
   return seccion(escenaId ? 'Cómo suena' : 'Voz del proyecto',
     escenaId ? fila('Ajustes', segmentado([['proyecto', 'Los del proyecto'], ['propios', 'Propios']], heredada ? 'proyecto' : 'propios',
       (v) => guardar(v === 'proyecto' ? { quitar: true } : { velocidad: a.velocidad, estabilidad: a.estabilidad, estilo: a.estilo }))) : null,
-    fila('Voz', el('select', { class: 'selector-voz', 'aria-label': 'Voz', disabled: heredada || !d.hayClave && !a.voz, onchange: (e) => guardar({ voz: e.target.value || null }) }, opciones)),
+    fila('Voz', el('select', { class: 'selector-voz', 'aria-label': 'Voz', disabled: heredada || !d.hayClave && !d.hayClaupet && !a.voz, onchange: (e) => guardar({ voz: e.target.value || null }) }, opciones)),
     deslizador('Velocidad', a.velocidad, [0.7, 1.2, 0.05], (v) => `${v.toFixed(2)}×`, ['más lenta', 'más rápida'], (v) => guardar({ velocidad: v }), heredada),
-    deslizador('Expresión', a.estilo, [0, 1, 0.05], (v) => v.toFixed(2), ['neutra', 'intensa'], (v) => guardar({ estilo: v }), heredada),
-    deslizador('Estabilidad', a.estabilidad, [0, 1, 0.05], (v) => v.toFixed(2), ['con matices', 'pareja'], (v) => guardar({ estabilidad: v }), heredada),
+    claupet ? null : deslizador('Expresión', a.estilo, [0, 1, 0.05], (v) => v.toFixed(2), ['neutra', 'intensa'], (v) => guardar({ estilo: v }), heredada),
+    claupet ? null : deslizador('Estabilidad', a.estabilidad, [0, 1, 0.05], (v) => v.toFixed(2), ['con matices', 'pareja'], (v) => guardar({ estabilidad: v }), heredada),
     heredada ? el('p', { class: 'ayuda', text: 'Usa la voz del proyecto (sin nada elegido, en Detalles). Elija «Propios» para cambiarla solo aquí.' }) : null,
-    !d.hayClave ? avisoFila('Para regenerar desde el editor falta la clave de ElevenLabs: defina la variable de entorno ELEVENLABS_API_KEY y vuelva a abrir el editor. Los ajustes se guardan igual y /tutorial los usa.') : null,
-    d.hayClave && !reg.en_curso && caracteres > 0
+    !puede && claupet ? avisoFila('La voz de Claupet solo está disponible al abrir el editor desde Claupet. Los ajustes se guardan igual.') : null,
+    !puede && !claupet ? avisoFila('Para regenerar desde el editor falta la clave de ElevenLabs: defina la variable de entorno ELEVENLABS_API_KEY y vuelva a abrir el editor. Los ajustes se guardan igual y /tutorial los usa.') : null,
+    puede && !reg.en_curso && caracteres > 0
       ? (confirmando
         ? el('div', { class: 'confirmar' },
-          el('p', { text: `Gasta unos ${caracteres} créditos de ElevenLabs (uno por carácter)${E.creditos && E.creditos.quedan != null ? `; le quedan ${E.creditos.quedan}` : ''}. Los cortes de esas voces se reubican solos.` }),
+          el('p', { text: claupet ? 'Se genera en este equipo con la voz de Claupet, sin costo; tarda unos segundos por escena. Los cortes de esas voces se reubican solos.' : `Gasta unos ${caracteres} créditos de ElevenLabs (uno por carácter)${E.creditos && E.creditos.quedan != null ? `; le quedan ${E.creditos.quedan}` : ''}. Los cortes de esas voces se reubican solos.` }),
           el('div', { class: 'botones' },
             el('button', { class: 'boton boton-claro', type: 'button', onclick: () => regenerar(objetivo) }, 'Generar'),
             el('button', { class: 'boton boton-texto', type: 'button', onclick: () => { E.confirmar = null; pintarDetalles(); } }, 'Cancelar')))
         : el('div', { class: 'botones' }, el('button', {
           class: 'boton', type: 'button',
-          onclick: async () => { E.confirmar = objetivo; pintarDetalles(); const r = await pedir('/api/voz/creditos'); if (r.codigo === 200 && r.datos.quedan != null) { E.creditos = r.datos; pintarDetalles(); } },
+          onclick: async () => { E.confirmar = objetivo; pintarDetalles(); if (claupet) return; const r = await pedir('/api/voz/creditos'); if (r.codigo === 200 && r.datos.quedan != null) { E.creditos = r.datos; pintarDetalles(); } },
         }, icono('voz'), escenaId ? 'Generar la voz de nuevo' : `Generar todas las voces de nuevo`)))
       : null,
     reg.pasos.length || reg.en_curso

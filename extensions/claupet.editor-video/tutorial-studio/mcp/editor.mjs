@@ -26,6 +26,7 @@
 //   voice_remove     sacar una voz
 //   replacements_set grafías fonéticas → palabra real en los subtítulos
 //   voice_settings   cómo suena la voz (voz, velocidad, tono) del proyecto o de una escena
+//   voice_generate   genera la voz de las escenas (Claupet por defecto, o ElevenLabs)
 //   render           borrador rápido o video final
 //   frame_capture    un cuadro del video o de una toma, como imagen
 //   editor_open      abre la página del editor en el navegador
@@ -42,7 +43,8 @@ import {
 } from '../scripts/lib/operaciones.mjs';
 import { NOMBRE_VALIDO, estadoRender, lanzarRender, palabrasDeEscena, vistaProyecto } from '../scripts/lib/proyecto.mjs';
 import { abrirEditor, abrirNavegador, cerrarEditores } from '../scripts/lib/servidor-editor.mjs';
-import { guardarAjustesVoz, resumenVoces } from '../scripts/lib/voces.mjs';
+import { ajustesDeEscena, guardarAjustesVoz, regenerarVoces, resumenVoces } from '../scripts/lib/voces.mjs';
+import { faltaPara, motorDe } from '../scripts/lib/motor-voz.mjs';
 import { archivoDelProyecto, estaDentro, worktreeGit } from '../scripts/lib/seguro.mjs';
 
 const VERSION = '0.2.0';
@@ -165,14 +167,21 @@ const HERRAMIENTAS = [
   },
   {
     name: 'voice_settings',
-    description: 'Lee o cambia cómo suena la voz, guardado en guion.json: la voz de ElevenLabs (voice_id), la velocidad (0.7 a 1.2), la expresión (style, 0 a 1: más alto, más dramática; por encima de 0.4 suena a locutor de tráiler) y la estabilidad (stability, 0 a 1: más alto, más pareja). Sin scene cambia los del proyecto; con scene, los propios de esa escena (reset vuelve a los del proyecto). Sin campos, solo lee. No regenera el audio: eso lo hace generar_narracion (servidor voz) con estos ajustes, o la persona desde el editor, que además reubica los cortes.',
+    description: 'Lee o cambia cómo suena la voz, guardado en guion.json: la voz (voice_id: F4 o M1 son la voz de Claupet, femenina y masculina, que es la de por defecto y no tiene costo; otro id es una voz de ElevenLabs), la velocidad (0.7 a 1.2), y, solo con ElevenLabs, la expresión (style, 0 a 1: más alto, más dramática; por encima de 0.4 suena a locutor de tráiler) y la estabilidad (stability, 0 a 1: más alto, más pareja). Sin scene cambia los del proyecto; con scene, los propios de esa escena (reset vuelve a los del proyecto). Sin campos, solo lee. No regenera el audio: eso lo hace voice_generate, o la persona desde el editor.',
     inputSchema: conProyecto({
       scene: { type: 'string', description: 'id de la escena; sin él, los ajustes del proyecto.' },
-      voice_id: { type: ['string', 'null'], description: 'Voz de ElevenLabs; null quita la elección (usa la del plugin o la del proyecto).' },
+      voice_id: { type: ['string', 'null'], description: 'F4 o M1 (voz de Claupet) o un id de ElevenLabs; null quita la elección (usa la del proyecto o la de por defecto, Claupet).' },
       speed: { type: 'number', minimum: 0.7, maximum: 1.2 },
       style: { type: 'number', minimum: 0, maximum: 1 },
       stability: { type: 'number', minimum: 0, maximum: 1 },
       reset: { type: 'boolean', description: 'Con scene: quita los ajustes propios de la escena.' },
+    }, []),
+  },
+  {
+    name: 'voice_generate',
+    description: 'Genera la voz (audio/<escena>.mp3 y su .json con el tiempo de cada palabra) de las escenas pedidas, o de todas las que tienen narración, con los ajustes de voice_settings. Por defecto usa la voz de Claupet: en este equipo y sin costo. Si la escena o el proyecto eligieron una voz de ElevenLabs, usa ElevenLabs y gasta créditos. Reemplaza la voz que hubiera y reubica por palabra los cortes de sus voces en la edición. Tarda unos segundos por escena.',
+    inputSchema: conProyecto({
+      scenes: { type: 'array', items: { type: 'string' }, description: 'ids de las escenas; sin él, todas las que tienen narración.' },
     }, []),
   },
   {
@@ -377,6 +386,19 @@ function voiceSettings(a) {
   return JSON.stringify(a.scene ? { escena: a.scene, ...r.escenas[a.scene], proyecto: r.proyecto } : r, null, 1);
 }
 
+async function voiceGenerate(a) {
+  const { guion } = leer(a);
+  const raiz = carpeta(a);
+  const escenas = a.scenes ?? guion.escenas.filter((e) => e.narracion && e.narracion.trim()).map((e) => e.id);
+  if (!Array.isArray(escenas) || !escenas.length) throw new ErrorUsuario('No hay escenas con narración.');
+  for (const id of escenas) if (!guion.escenas.some((e) => e.id === id)) throw new ErrorUsuario(`"${id}" no es una escena del guion.`);
+  const falta = [...new Set(escenas.map((id) => motorDe(ajustesDeEscena(guion, id).voz)))].map(faltaPara).find(Boolean);
+  if (falta) throw new ErrorUsuario(falta);
+  const lineas = [];
+  const r = await regenerarVoces(raiz, escenas, (p) => { if (p.estado !== 'generando') lineas.push(`${p.escena}: ${p.texto}`); });
+  return `${r.hechas} de ${escenas.length} voces generadas${r.errores ? `, ${r.errores} con error` : ''}.\n${lineas.join('\n')}`;
+}
+
 // El render corre en otro proceso: puede tardar minutos y este servidor tiene
 // que seguir respondiendo mientras tanto.
 async function render(a) {
@@ -446,6 +468,7 @@ const ACCIONES = {
   voice_remove: voiceRemove,
   replacements_set: replacementsSet,
   voice_settings: voiceSettings,
+  voice_generate: voiceGenerate,
   render,
   frame_capture: frameCapture,
   editor_open: editorOpen,

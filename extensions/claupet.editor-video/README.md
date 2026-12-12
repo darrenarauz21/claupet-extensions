@@ -8,7 +8,7 @@ cambiar cómo suena la voz.
   en la carpeta de su sesión. Solo trabaja con proyectos dentro de esa carpeta o, si la sesión es un worktree de git,
   de la carpeta principal del repositorio.
 - Herramientas: `timeline_read`, `voice_words`, `clip_update`, `clip_split`, `clip_move`, `clip_add`, `clip_remove`,
-  `voice_add`, `voice_update`, `voice_split`, `voice_remove`, `replacements_set`, `voice_settings`, `render`,
+  `voice_add`, `voice_update`, `voice_split`, `voice_remove`, `replacements_set`, `voice_settings`, `voice_generate`, `render`,
   `frame_capture` (un cuadro como imagen, para que el agente vea el resultado) y `editor_open`.
 - `editor_open` abre el editor visual en el navegador (`http://127.0.0.1`, con un enlace de un solo uso):
   - pistas separadas de video, voz y subtítulos, con miniaturas y forma de onda;
@@ -16,13 +16,21 @@ cambiar cómo suena la voz.
   - deshacer y rehacer, también los cambios del agente;
   - la pestaña **Asistente**, para pedirle cambios a la IA sin salir del editor (usa Claude Code con la cuenta de
     quien lo abrió, y solo puede tocar el montaje);
-  - «Cómo suena»: la voz de ElevenLabs, la velocidad, la expresión y la estabilidad, del proyecto o de una escena.
+  - «Cómo suena»: la voz y su velocidad, del proyecto o de una escena; con ElevenLabs, también la expresión y la
+    estabilidad.
 - La persona y el agente cambian el mismo `edicion.json`, y cada uno ve en vivo lo que hace el otro.
 - Ocupa también la ranura `agent` con el especialista **Editor de video**, que sabe usar esas herramientas.
 
-**Ajuste opcional:** la clave de ElevenLabs (Ajustes › Extensiones). Solo hace falta para «Generar la voz de nuevo»
-desde el editor, que gasta créditos y pide confirmación. Claupet la guarda cifrada y se la pasa al servidor como
-`ELEVENLABS_API_KEY`; sin ella, el resto funciona igual. Por eso la extensión declara `network:api.elevenlabs.io`.
+**La voz:** por defecto, la de Claupet (femenina `F4` o masculina `M1`), generada en el equipo y sin costo. Por eso
+la extensión declara el permiso `voice`: Claupet le pasa su ruta en `CLAUPET_EXE` y la extensión narra con
+`Claupet.exe --narrate`. Cada palabra queda con su tiempo (Whisper la ubica en el audio, si el modelo del micrófono
+está descargado), así los cortes y los subtítulos funcionan igual que con ElevenLabs. Necesita la voz de Claupet
+descargada (Ajustes › Asistente) y Claupet 2.8.1 o posterior; con uno anterior se usa ElevenLabs, como antes.
+
+**Ajuste opcional:** la clave de ElevenLabs (Ajustes › Extensiones), para usar sus voces en vez de la de Claupet. Se
+elige una voz de ElevenLabs en «Cómo suena» o con `voice_settings`; generar con ella gasta créditos y pide
+confirmación. Claupet la guarda cifrada y se la pasa al servidor como `ELEVENLABS_API_KEY`. Por eso la extensión
+declara `network:api.elevenlabs.io`.
 
 Necesita [Node.js](https://nodejs.org) (sin dependencias). Para exportar usa ffmpeg y Chromium: la primera vez, la
 herramienta que los necesite da el comando que los descarga (unos 150 MB, en `~/.tutorial-studio`).
@@ -48,7 +56,13 @@ it) and the `agent` slot with the **Video editor** specialist. `editor_open` ope
 **Assistant** tab and voice settings. The person and the agent change the same `edicion.json` and see each other's
 changes live.
 
-Optional setting: the ElevenLabs key, only to regenerate voice from the editor (it spends credits and asks first).
+Voice: Claupet's own voice by default (female `F4` or male `M1`), generated on the computer at no cost, with
+`voice_generate` or from the editor. The extension declares the `voice` permission, so Claupet passes its path in
+`CLAUPET_EXE` and the extension narrates with `Claupet.exe --narrate`. Each word gets its timing (Whisper finds it in
+the audio when the microphone model is downloaded), so cuts and subtitles work as with ElevenLabs. Needs Claupet's
+voice downloaded (Settings › Assistant) and Claupet 2.8.1 or later; older versions use ElevenLabs as before.
+
+Optional setting: the ElevenLabs key, to use its voices instead of Claupet's (it spends credits and asks first).
 Claupet stores it encrypted and passes it to the server as `ELEVENLABS_API_KEY`.
 
 Needs [Node.js](https://nodejs.org). Exporting uses ffmpeg and Chromium: the first tool that needs them returns the

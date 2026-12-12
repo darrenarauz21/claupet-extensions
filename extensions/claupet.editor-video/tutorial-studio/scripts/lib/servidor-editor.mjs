@@ -25,8 +25,9 @@ import { fileURLToPath } from 'node:url';
 import { guardarEdicion, leerEdicion } from './edicion.mjs';
 import { rutasProyecto } from './guion.mjs';
 import { pedirAlAsistente } from './asistente.mjs';
-import { consultarCreditos, hayClave, listarVoces } from './elevenlabs.mjs';
-import { guardarAjustesVoz, regenerarVoces, resumenVoces } from './voces.mjs';
+import { consultarCreditos, faltaPara, hayClaupet, hayClave, motorDe, motorPorDefecto, vocesDisponibles } from './motor-voz.mjs';
+import { VOCES_CLAUPET } from './voz-claupet.mjs';
+import { ajustesDeEscena, guardarAjustesVoz, regenerarVoces, resumenVoces } from './voces.mjs';
 import { abrirProyecto } from './montaje.mjs';
 import { lanzarRender, miniaturasDeEscena, ondaDeEscena, palabrasDeEscena, vistaProyecto } from './proyecto.mjs';
 import { archivoDelProyecto, exigirCarpetaPropia } from './seguro.mjs';
@@ -278,14 +279,18 @@ export async function abrirEditor(raiz, { puerto = 0 } = {}) {
 
       if (req.method === 'GET' && url.pathname === '/api/voz') {
         const { guion } = leerEdicion(rutas.raiz);
-        return json(res, 200, { hayClave: hayClave(), ...resumenVoces(guion), regeneracion });
+        return json(res, 200, {
+          hayClave: hayClave(), hayClaupet: hayClaupet(), motor: motorPorDefecto(), vocesClaupet: VOCES_CLAUPET.map((v) => v.id),
+          ...resumenVoces(guion), regeneracion,
+        });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/voz/voces') {
-        if (!hayClave()) return json(res, 200, { voces: [], aviso: 'Sin clave de ElevenLabs.' });
+        if (!hayClaupet() && !hayClave()) return json(res, 200, { voces: [], aviso: 'Sin la voz de Claupet ni clave de ElevenLabs.' });
         if (!vocesCache || vocesCache.hasta < Date.now()) {
-          try { vocesCache = { hasta: Date.now() + 10 * 60 * 1000, datos: await listarVoces() }; }
-          catch (e) { return json(res, 200, { voces: [], aviso: e.message }); }
+          const datos = await vocesDisponibles();
+          if (datos.aviso) return json(res, 200, datos);
+          vocesCache = { hasta: Date.now() + 10 * 60 * 1000, datos };
         }
         return json(res, 200, vocesCache.datos);
       }
@@ -315,7 +320,10 @@ export async function abrirEditor(raiz, { puerto = 0 } = {}) {
         try { cuerpo = await leerCuerpo(req); } catch (e) { regeneracion.en_curso = false; return json(res, 400, { error: e.message }); }
         const escenas = Array.isArray(cuerpo.escenas) ? cuerpo.escenas.filter((x) => typeof x === 'string' && escenaValida(x)) : [];
         if (!escenas.length) { regeneracion.en_curso = false; return json(res, 400, { error: 'Indique qué escenas regenerar.' }); }
-        if (!hayClave()) { regeneracion.en_curso = false; return json(res, 400, { error: 'Falta la clave de ElevenLabs: defina la variable de entorno ELEVENLABS_API_KEY y vuelva a abrir el editor.' }); }
+        // Cada escena con el motor de su voz: Claupet por defecto, ElevenLabs si eligió una de sus voces.
+        const { guion: g } = leerEdicion(rutas.raiz);
+        const falta = [...new Set(escenas.map((id) => motorDe(ajustesDeEscena(g, id).voz)))].map(faltaPara).find(Boolean);
+        if (falta) { regeneracion.en_curso = false; return json(res, 400, { error: falta }); }
         regeneracion.pasos = [];
         const paso = (p) => { regeneracion.pasos.push(p); avisar('voz', { paso: p, en_curso: regeneracion.en_curso }); };
         regenerarVoces(rutas.raiz, escenas, paso).then((r) => {
