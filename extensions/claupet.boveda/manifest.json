@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "claupet.boveda",
+  "name": { "es": "Keyward - Bóveda", "en": "Keyward - Vault" },
+  "description": {
+    "es": "Claves que los agentes usan sin leerlas: las guardan cifradas, las generan, te las piden, las importan de un .env y las usan en pedidos HTTP, comandos y pruebas de conexión, pero ninguna herramienta les devuelve un valor. Necesita Node.js.",
+    "en": "Secrets your agents use without reading them: they store them encrypted, generate them, ask you for them, import them from a .env and use them in HTTP requests, commands and connection tests, but no tool ever gives them a value. Needs Node.js."
+  },
+  "version": "0.1.0",
+  "author": "Claupet",
+  "license": "MIT",
+  "homepage": "https://github.com/darrenarauz21/claupet-extensions/tree/main/extensions/claupet.boveda",
+  "claupet": ">=2.8.3",
+  "provides": ["skill", "mcp"],
+  "runtime": { "type": "process", "program": "node", "args": ["{package}/broker.js"] },
+  "commands": [
+    { "name": "boveda", "description": { "es": "Cuántas claves hay y sus últimos usos", "en": "How many secrets there are and their last uses" } }
+  ],
+  "events": ["session"],
+  "permissions": ["island", "sessions", "notices", "network"],
+  "mcp": {
+    "boveda": { "type": "stdio", "program": "node", "args": ["{package}/server.js"] }
+  }
+}
