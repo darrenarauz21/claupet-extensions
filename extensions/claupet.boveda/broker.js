@@ -241,9 +241,17 @@ class Broker {
     return answer?.choice === "allow";
   }
 
-  create(params, session) {
+  async create(params, session) {
     const vault = this.vault();
     const fields = this.fieldsFrom(params.fields, session);
+    // Nacer con `allow` es lo mismo que pasar a `allow` después: lo decide la persona.
+    if (params.policy === "allow") {
+      const name = String(params.name ?? "");
+      const allowed = await this.confirm(this.say(`Bóveda: ${name}`, `Vault: ${name}`),
+        this.say(`${session.client} quiere crear ${name} y usarla sin preguntarte. ${this.reach(params.hosts)}`,
+          `${session.client} wants to create ${name} and use it without asking you. ${this.reach(params.hosts)}`));
+      if (!allowed) throw new Declined();
+    }
     const entry = vault.create({ ...params, fields });
     vault.save();
     return { created: entry.name, fields: Object.keys(entry.fields), weak: this.weak(fields) };
@@ -277,17 +285,27 @@ class Broker {
     return { entry: entry.name, fields: [params.field], bits: made.bits };
   }
 
+  /** A dónde puede ir una clave por HTTP, dicho para la persona. */
+  reach(hosts) {
+    return Array.isArray(hosts) && hosts.length
+      ? this.say(`Puede enviarse a: ${hosts.join(", ")}.`, `It may be sent to: ${hosts.join(", ")}.`)
+      : this.say("No puede enviarse a ningún host.", "It may not be sent to any host.");
+  }
+
   /** La persona escribe el valor en la isla: el agente nunca lo tiene. */
   async request(params, session) {
     const vault = this.vault();
     if (typeof params.field !== "string") throw new VaultError("field is required.");
     if (typeof params.reason !== "string" || !params.reason.trim()) throw new VaultError("reason is required: the person reads it.");
+    const found = vault.find(params.name);
+    const terms = this.reach(found?.hosts) + (found?.policy === "allow" ? this.say(" Se usa sin preguntarte.", " It is used without asking you.") : "");
     let answer;
     try {
       answer = await this.host.call("island/ask", {
         title: clip(this.say(`Bóveda: ${params.name} · ${params.field}`, `Vault: ${params.name} · ${params.field}`), ISLAND.title),
-        text: clip(this.say(`${session.client} lo pide para: ${params.reason.trim()}. Se guarda cifrado y el agente no lo ve.`,
-          `${session.client} asks for it to: ${params.reason.trim()}. It is stored encrypted and the agent never sees it.`), ISLAND.text),
+        // Las condiciones van primero: un motivo muy largo no las puede dejar fuera del recorte.
+        text: clip(this.say(`Se guarda cifrado y el agente no lo ve. ${terms} ${session.client} lo pide para: ${params.reason.trim()}.`,
+          `It is stored encrypted and the agent never sees it. ${terms} ${session.client} asks for it to: ${params.reason.trim()}.`), ISLAND.text),
         placeholder: this.say("El valor", "The value"),
       });
     } catch (e) {

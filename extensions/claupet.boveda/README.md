@@ -27,10 +27,13 @@ Herramientas, ninguna devuelve un valor:
 | `vault_revoke` | Borrar los valores de una entrada |
 
 Lo que pide permiso en la isla: reemplazar, quitar o revocar un valor que ya estaba, sumar hosts, pasar la política a
-`allow` y, con la política `ask` (la de entrada), el primer uso de cada entrada en cada sesión. Una entrada vencida no
+`allow` o crear una entrada con ella y, con la política `ask` (la de entrada), el primer uso de cada entrada en cada
+sesión. Ese permiso vale para lo que quede de la sesión. Una entrada vencida no
 se usa, y lo que vence en 14 días se avisa. Lo que vuelve de un pedido o un comando sale con los valores tapados (tal
 cual, en base64, hexadecimal o en una dirección). Un agente que transforma un valor a propósito puede sacarlo de un
 comando: por eso la persona ve el comando antes de aprobar.
+
+Probada en Windows; en macOS y Linux está sin probar.
 
 Necesita [Node.js](https://nodejs.org) (sin dependencias). El generador, la fortaleza y el formato del cifrado vienen de
 Keyward.
@@ -43,4 +46,5 @@ Secrets your agents use without reading them. A broker that Claupet starts with 
 person on the island and logs every use; each agent's MCP server only forwards requests to it over a local channel. The
 vault is sealed with AES-256-GCM and its key is protected by the system (DPAPI, Keychain or Secret Service). Agents can
 list, create, generate, request, import, test and revoke secrets, and use them in HTTP requests (with HMAC, AWS SigV4 or
-HTTP Message Signatures) and commands, with values masked in what comes back; no tool returns a value. Needs Node.js.
+HTTP Message Signatures) and commands, with values masked in what comes back; no tool returns a value. Needs Node.js. Tested on
+Windows; untested on macOS and Linux.
