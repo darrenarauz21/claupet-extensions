@@ -3,8 +3,8 @@
   "id": "claupet.boveda",
   "name": { "es": "Keyward - Bóveda", "en": "Keyward - Vault" },
   "description": {
-    "es": "Claves que los agentes usan sin leerlas: las guardan cifradas, las generan, te las piden, las importan de un .env y las usan en pedidos HTTP, comandos y pruebas de conexión, pero ninguna herramienta les devuelve un valor. Necesita Node.js.",
-    "en": "Secrets your agents use without reading them: they store them encrypted, generate them, ask you for them, import them from a .env and use them in HTTP requests, commands and connection tests, but no tool ever gives them a value. Needs Node.js."
+    "es": "Claves que los agentes usan sin leerlas: las guardan cifradas, las generan, te las piden, las importan de un .env y las usan en pedidos HTTP, comandos y pruebas de conexión, pero ninguna herramienta les devuelve un valor. Necesita Node.js. En macOS y Linux está sin probar.",
+    "en": "Secrets your agents use without reading them: they store them encrypted, generate them, ask you for them, import them from a .env and use them in HTTP requests, commands and connection tests, but no tool ever gives them a value. Needs Node.js. Untested on macOS and Linux."
   },
   "version": "0.1.0",
   "author": "Claupet",
