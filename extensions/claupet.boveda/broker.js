@@ -14,6 +14,7 @@ const sign = require("./lib/sign");
 const { connect } = require("./lib/host");
 const { masker } = require("./lib/mask");
 const { probe } = require("./lib/probes");
+const screen = require("./lib/screen");
 const { run } = require("./lib/run");
 const { UsageLog } = require("./lib/usage-log");
 const { Vault, VaultError, TYPES } = require("./lib/vault");
@@ -122,6 +123,7 @@ class Broker {
       action,
       entry: typeof params.name === "string" ? params.name : null,
       reason: typeof params.reason === "string" ? clip(params.reason, ISLAND.text) : null,
+      what: this.what(action, params),
     };
     try {
       const result = await work();
@@ -130,6 +132,18 @@ class Broker {
     } catch (e) {
       this.log.write({ ...record, fields: null, result: e instanceof Declined ? "declined" : "error", error: e.message });
       throw e;
+    }
+  }
+
+  /** Lo que se hizo, para la lista de usos: el comando que corrió, el sitio al que se llamó o el servicio que se probó. */
+  what(action, params) {
+    if (action === "run") return clip([params.command, ...(Array.isArray(params.args) ? params.args : [])].join(" "), ISLAND.title);
+    if (action === "test") return clip(String(params.kind ?? ""), ISLAND.title);
+    if (action !== "http") return null;
+    try {
+      return clip(new URL(params.url).host, ISLAND.title);
+    } catch {
+      return null;
     }
   }
 
@@ -486,6 +500,10 @@ function main() {
     "skill/command": (params) => {
       broker.setLanguage(params?.language);
       return broker.status();
+    },
+    "screen/request": (params) => {
+      broker.setLanguage(params?.language);
+      return screen.answer(broker, params?.method, params?.params ?? {});
     },
     "skill/event": (params) => broker?.onEvent(params),
     shutdown: async () => {

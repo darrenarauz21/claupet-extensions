@@ -1,0 +1,286 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Keyward</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--claupet-surface);color:var(--claupet-text);font:14px/1.45 var(--claupet-font);overflow:hidden}
+button,input,textarea{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--claupet-accent);outline-offset:2px}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#app{height:100%;animation:in .18s}
+@keyframes in{from{opacity:0;transform:translateX(-6px) scale(.98)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+.cols{height:100%;display:grid;grid-template-columns:300px 1fr}
+.list{border-right:1px solid var(--claupet-line);padding:12px;overflow:auto}
+.search{display:flex;align-items:center;gap:9px;background:var(--claupet-surface);border:1px solid var(--claupet-line);border-radius:10px;padding:0 11px;height:38px;margin-bottom:8px;color:var(--claupet-tertiary)}
+.search:focus-within{border-color:var(--claupet-accent)}
+.search input{flex:1;min-width:0;outline:0;color:var(--claupet-text)}
+input::placeholder{color:var(--claupet-tertiary);opacity:1}
+.row{display:block;width:100%;text-align:left;padding:10px 12px;border-radius:10px;overflow-wrap:anywhere}
+.row:hover{background:var(--claupet-raised)}
+.row.on{background:var(--claupet-pill)}
+.row b{display:block;font-weight:600}
+.row span{color:var(--claupet-tertiary);font-size:12.5px}
+.row.new{color:var(--claupet-accent)}
+.warn,.row .warn{color:var(--claupet-warn)}
+.det{padding:20px 26px;overflow:auto;overflow-wrap:anywhere}
+.det h3{margin:0;font-size:18px}
+.det>p{color:var(--claupet-secondary);margin:4px 0 18px}
+.f{display:grid;grid-template-columns:150px 1fr auto;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--claupet-line)}
+.f code{font:13px Consolas,"SF Mono",monospace;color:var(--claupet-secondary)}
+.f .mask{letter-spacing:2px;color:var(--claupet-tertiary)}
+.f small{color:var(--claupet-tertiary)}
+.f button{color:var(--claupet-accent);padding:4px 8px;border-radius:8px}
+.f button:hover{background:var(--claupet-pill)}
+h4{margin:24px 0 8px;font-size:13px;color:var(--claupet-secondary);font-weight:600}
+.opt{display:flex;gap:6px;background:var(--claupet-window);border-radius:10px;padding:4px;width:max-content;max-width:100%}
+.opt button{padding:6px 12px;border-radius:8px;color:var(--claupet-secondary)}
+.opt button[aria-pressed=true]{background:var(--claupet-pill);color:var(--claupet-text)}
+.hosts span{display:inline-block;background:var(--claupet-pill);border-radius:999px;padding:4px 11px;margin:0 6px 6px 0;font-size:13px}
+.use{display:grid;grid-template-columns:96px 110px 1fr auto;gap:12px;padding:7px 0;color:var(--claupet-secondary);font-size:13px}
+.use time{color:var(--claupet-tertiary)}
+.ok{color:var(--claupet-ok)}.no{color:var(--claupet-danger)}
+.quiet{color:var(--claupet-tertiary);font-size:13px;margin:0}
+.mid{height:100%;display:grid;place-content:center;justify-items:center;text-align:center;gap:6px;color:var(--claupet-secondary);padding:30px}
+.mid b{color:var(--claupet-text);font-size:16px}
+.a{display:flex;gap:8px}
+.mid .a{margin-top:12px}
+.cta{background:var(--claupet-accent);color:var(--claupet-on-accent);font-weight:600;border-radius:10px;padding:8px 14px}
+.sub{background:var(--claupet-pill);border-radius:10px;padding:8px 14px}
+.ask{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:8}
+.ask form{width:400px;max-width:calc(100% - 32px);background:var(--claupet-raised);border:1px solid var(--claupet-line);border-radius:16px;padding:20px}
+.ask h3{margin:0 0 4px;font-size:16px;overflow-wrap:anywhere}
+.ask p{margin:0 0 14px;color:var(--claupet-secondary)}
+.ask label{display:block;margin-bottom:12px;color:var(--claupet-secondary);font-size:13px}
+.ask input,.ask textarea{display:block;width:100%;height:38px;margin-top:5px;border:1px solid var(--claupet-line);border-radius:10px;background:var(--claupet-surface);padding:0 11px;color:var(--claupet-text);font-size:13px}
+.ask textarea{height:120px;padding:9px 11px;resize:none;-webkit-text-security:disc}
+.ask .a{justify-content:flex-end}
+.bad{color:var(--claupet-danger)!important}
+</style></head><body>
+<div id="app"></div><div id="ask"></div>
+<script>
+(function () {
+  var es = !String(claupet.language).toLowerCase().startsWith("en");
+  var t = function (a, b) { return es ? a : b; };
+  document.documentElement.lang = es ? "es" : "en";
+  var FIND = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.500-4.500"/></svg>';
+  // Cada cuánto se vuelve a mirar: un agente puede crear una clave o usarla con la pantalla abierta.
+  var REFRESH = 4000;
+  var st = { entries: null, name: null, detail: null, query: "", asking: null, problem: null };
+  var app = document.getElementById("app"), ask = document.getElementById("ask");
+
+  function el(tag, props, children) {
+    var e = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) {
+      if (k === "on") e.addEventListener("click", props.on);
+      else if (k in e) e[k] = props[k];
+      else e.setAttribute(k, props[k]);
+    });
+    (children || []).forEach(function (c) { if (c) e.append(c); });
+    return e;
+  }
+
+  function days(n) {
+    if (n === 0) return t("Venció", "Expired");
+    return n === 1 ? t("Vence en 1 día", "Expires in 1 day") : t("Vence en " + n + " días", "Expires in " + n + " days");
+  }
+
+  function ago(date) {
+    var s = Math.max(0, (Date.now() - new Date(date)) / 1000), f = new Intl.RelativeTimeFormat(es ? "es" : "en");
+    var steps = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]];
+    for (var i = 0; i < steps.length; i++) if (s >= steps[i][1]) return f.format(-Math.floor(s / steps[i][1]), steps[i][0]);
+    return t("hace un momento", "just now");
+  }
+
+  function when(date) {
+    var d = new Date(date), today = new Date(), lang = es ? "es" : "en";
+    var time = d.toLocaleTimeString(lang, { hour: "numeric", minute: "2-digit", hourCycle: "h23" });
+    var midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    var gap = Math.round((midnight - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    if (gap <= 0) return t("Hoy ", "Today ") + time;
+    if (gap === 1) return t("Ayer ", "Yesterday ") + time;
+    return d.toLocaleDateString(lang, { day: "numeric", month: "short" }) + " " + time;
+  }
+
+  function did(use) {
+    var w = use.what;
+    switch (use.action) {
+      case "test": return t("Probó la conexión", "Tested the connection");
+      case "run": return w ? t("Corrió ", "Ran ") + w : t("Corrió un comando", "Ran a command");
+      case "http": return w ? t("Llamó a ", "Called ") + w : t("Hizo un pedido", "Made a request");
+      case "create": return t("La creó", "Created it");
+      case "generate": return t("Generó un valor", "Generated a value");
+      case "request": return t("Le pidió el valor", "Asked you for the value");
+      case "revoke": return t("La revocó", "Revoked it");
+      default: return t("La cambió", "Changed it");
+    }
+  }
+
+  function result(r) {
+    if (r === "ok") return ["ok", t("Bien", "Done")];
+    return r === "declined" ? ["no", t("No lo permitió", "You didn't allow it")] : ["no", t("Falló", "Failed")];
+  }
+
+  // ── Las dos columnas ──
+
+  function draw() {
+    if (st.entries === null) return app.replaceChildren(st.problem ? el("div", { className: "mid" }, [el("b", { textContent: st.problem })]) : "");
+    if (!st.entries.length) return app.replaceChildren(empty());
+    var search = document.getElementById("q");
+    if (!search) {
+      var field = el("label", { className: "search", innerHTML: FIND }, [
+        el("input", { id: "q", placeholder: t("Buscar clave", "Search secret"), "aria-label": t("Buscar clave", "Search secret"), value: st.query, autocomplete: "off", spellcheck: false }),
+      ]);
+      app.replaceChildren(el("div", { className: "cols" }, [el("div", { className: "list" }, [field, el("div", { id: "rows" })]), el("div", { className: "det", id: "det" })]));
+      document.getElementById("q").addEventListener("input", function (e) { st.query = e.target.value; rows(); });
+    }
+    rows();
+    detail();
+  }
+
+  function rows() {
+    var q = st.query.trim().toLowerCase();
+    var shown = st.entries.filter(function (e) { return (e.name + " " + e.description).toLowerCase().includes(q); });
+    keepFocus(document.getElementById("rows"), shown.map(function (e) {
+      return el("button", { className: "row" + (e.name === st.name ? " on" : ""), "data-key": e.name, "aria-current": String(e.name === st.name), on: function () { choose(e.name); } }, [
+        el("b", { textContent: e.name }),
+        el("span", { className: e.days !== null ? "warn" : "", textContent: e.days !== null ? days(e.days) : e.description }),
+      ]);
+    }).concat(el("button", { className: "row new", "data-key": "+new", textContent: t("Nueva clave", "New secret"), on: function () { open({ kind: "new" }); } })));
+  }
+
+  /** Cambia lo de adentro sin perder el foco del teclado, que está en algo que se vuelve a dibujar. */
+  function keepFocus(box, children) {
+    var key = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-key") : null;
+    box.replaceChildren.apply(box, children.filter(Boolean));
+    if (key !== null) box.querySelectorAll("[data-key]").forEach(function (e) { if (e.getAttribute("data-key") === key) e.focus({ preventScroll: true }); });
+  }
+
+  function detail() {
+    var d = st.detail, box = document.getElementById("det");
+    if (!d) return box.replaceChildren();
+    var about = el("p", { textContent: d.description });
+    if (d.days !== null) about.append(d.description ? " · " : "", el("span", { className: "warn", textContent: days(d.days) }));
+    var policy = function (value, text) {
+      return el("button", { textContent: text, "data-key": "policy-" + value, "aria-pressed": String(d.policy === value), on: function () { if (d.policy !== value) send("policy", { name: d.name, policy: value }); } });
+    };
+    keepFocus(box, [el("h3", { textContent: d.name }), about].concat(
+      d.fields.map(function (f) {
+        return el("div", { className: "f" }, [
+          el("code", { textContent: f.name }),
+          f.set ? el("span", {}, [el("span", { className: "mask", textContent: "••••••••••" }), " ", el("small", { textContent: t("cambió ", "changed ") + ago(f.updated) })])
+            : el("span", {}, [el("small", { textContent: t("sin valor", "no value") })]),
+          el("button", { textContent: f.set ? t("Reemplazar", "Replace") : t("Poner valor", "Set value"), "data-key": "field-" + f.name,
+            on: function () { f.type === "file" ? send("replace", { name: d.name, field: f.name }, true) : open({ kind: "replace", field: f.name, set: f.set, long: f.type === "multiline" || f.type === "json" }); } }),
+        ]);
+      }), [
+        st.problem && el("p", { className: "bad", role: "alert", textContent: st.problem }),
+        el("h4", { textContent: t("Cuando un agente la quiera usar", "When an agent wants to use it") }),
+        el("div", { className: "opt" }, [policy("ask", t("Preguntarme en cada sesión", "Ask me in each session")), policy("allow", t("Usarla sin preguntar", "Use it without asking"))]),
+        el("h4", { textContent: t("Puede enviarse a", "It can be sent to") }),
+        el("div", { className: "hosts" }, (d.hosts.length ? d.hosts : [t("Ningún sitio", "Nowhere")]).map(function (h) { return el("span", { textContent: h }); })),
+        el("h4", { textContent: t("Últimos usos", "Last uses") }),
+      ], d.uses.length ? d.uses.map(function (u) {
+        var r = result(u.result);
+        return el("div", { className: "use" }, [el("time", { dateTime: u.time, textContent: when(u.time) }), el("span", { textContent: u.client }), el("span", { textContent: did(u) }), el("span", { className: r[0], textContent: r[1] })]);
+      }) : [el("p", { className: "quiet", textContent: t("Nadie la usó todavía.", "Nobody has used it yet.") })]));
+  }
+
+  function empty() {
+    return el("div", { className: "mid" }, [
+      el("b", { textContent: t("Todavía no hay claves", "No secrets yet") }),
+      el("span", { textContent: t("Guarde una y sus agentes podrán usarla sin verla.", "Save one and your agents will be able to use it without seeing it.") }),
+      el("div", { className: "a" }, [
+        el("button", { className: "sub", textContent: t("Importar un .env", "Import a .env"), on: function () { send("import", {}, true); } }),
+        el("button", { className: "cta", textContent: t("Nueva clave", "New secret"), on: function () { open({ kind: "new" }); } }),
+      ]),
+      st.problem && el("span", { className: "bad", role: "alert", textContent: st.problem }),
+    ]);
+  }
+
+  // ── Los diálogos ──
+
+  function open(what) {
+    st.asking = what;
+    var fresh = what.kind === "new";
+    var name = el("input", { id: "name", placeholder: "OPENAI", autocomplete: "off", spellcheck: false, maxLength: 64 });
+    var value = what.long ? el("textarea", { id: "value", spellcheck: false, autocomplete: "off" }) : el("input", { id: "value", type: "password", autocomplete: "off" });
+    var problem = el("p", { className: "bad", role: "alert", hidden: true });
+    var save = el("button", { className: "cta", type: "submit", textContent: t("Guardar", "Save") });
+    var title = fresh ? t("Nueva clave", "New secret") : what.set ? t("Reemplazar ", "Replace ") + what.field : what.field;
+    var form = el("form", { role: "dialog", ariaModal: "true", ariaLabel: title }, [
+      el("h3", { textContent: title }),
+      el("p", { textContent: what.set ? t("El valor de ahora se pierde.", "The current value is lost.") : t("Se guarda cifrada en este equipo.", "It is stored encrypted on this computer.") }),
+      fresh && el("label", { textContent: t("Nombre", "Name") }, [name]),
+      el("label", { textContent: t("Valor", "Value") }, [value]),
+      problem,
+      el("div", { className: "a" }, [el("button", { className: "sub", type: "button", textContent: t("Cancelar", "Cancel"), on: close }), save]),
+    ]);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      save.disabled = true;
+      var done = fresh ? claupet.call("create", { name: name.value, value: value.value }) : claupet.call("replace", { name: st.name, field: what.field, value: value.value });
+      done.then(function (r) { close(); return choose(r.name); }).catch(function (error) {
+        save.disabled = false;
+        problem.hidden = false;
+        problem.textContent = error.message;
+      });
+    });
+    ask.replaceChildren(el("div", { className: "ask" }, [form]));
+    app.inert = true;
+    (fresh ? name : value).focus();
+  }
+
+  function close() {
+    st.asking = null;
+    app.inert = false;
+    ask.replaceChildren(); // y con el diálogo se va lo que se escribió
+  }
+
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && st.asking) close(); });
+
+  // ── Los datos ──
+
+  function send(method, params, wait) {
+    st.problem = null;
+    return claupet.call(method, params, { wait: !!wait }).then(function (r) { return choose(r.name || st.name); }, function (error) {
+      st.problem = error.message;
+      draw();
+    });
+  }
+
+  function choose(name) {
+    if (name !== st.name) st.problem = null;
+    st.name = name;
+    return load();
+  }
+
+  var last = "", asked = 0;
+  function load() {
+    var mine = ++asked;
+    return claupet.call("list").then(function (r) {
+      var names = r.entries.map(function (e) { return e.name; });
+      var name = names.includes(st.name) ? st.name : names[0] || null;
+      return (name ? claupet.call("detail", { name: name }) : Promise.resolve(null)).then(function (d) {
+        if (mine !== asked) return; // ya se pidió otra cosa
+        var now = JSON.stringify([r.entries, d, st.problem, new Date().getMinutes()]);
+        if (now === last) return;
+        last = now;
+        st.entries = r.entries;
+        st.name = name;
+        st.detail = d;
+        draw();
+      });
+    }).catch(function (error) {
+      if (mine !== asked || st.entries !== null) return;
+      st.problem = error.message;
+      draw();
+    });
+  }
+
+  load();
+  setInterval(function () { if (!document.hidden) load(); }, REFRESH);
+})();
+</script></body></html>
