@@ -13,7 +13,9 @@
 //     tienen que venir de la misma página (Origin).
 //   - Los archivos se piden por id de escena, validado contra el guion; nunca
 //     por ruta. Tienen que ser archivos comunes dentro del proyecto. Los
-//     estáticos son una lista fija.
+//     estáticos son una lista fija. El logo y la fuente de la marca se piden
+//     por nombre fijo (/media/marca/logo y /media/marca/fuente) y salen de
+//     marca.json validado.
 
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -31,16 +33,24 @@ import { ajustesDeEscena, guardarAjustesVoz, regenerarVoces, resumenVoces } from
 import { abrirProyecto } from './montaje.mjs';
 import { lanzarRender, miniaturasDeEscena, ondaDeEscena, palabrasDeEscena, vistaProyecto } from './proyecto.mjs';
 import { archivoDelProyecto, exigirCarpetaPropia } from './seguro.mjs';
+import { guardarMarca, leerMarca } from './marca.mjs';
+import { IDS_PLANTILLAS } from '../../motion/catalogo.js';
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
 const PAGINA = join(AQUI, '..', '..', 'editor');
+const MOTION = join(AQUI, '..', '..', 'motion');
+const JS = 'text/javascript; charset=utf-8';
 const ESTATICOS = {
   '/': { archivo: join(PAGINA, 'index.html'), tipo: 'text/html; charset=utf-8' },
   '/editor.css': { archivo: join(PAGINA, 'editor.css'), tipo: 'text/css; charset=utf-8' },
-  '/editor.js': { archivo: join(PAGINA, 'editor.js'), tipo: 'text/javascript; charset=utf-8' },
-  '/operaciones.mjs': { archivo: join(AQUI, 'operaciones.mjs'), tipo: 'text/javascript; charset=utf-8' },
+  '/editor.js': { archivo: join(PAGINA, 'editor.js'), tipo: JS },
+  '/plantillas.js': { archivo: join(PAGINA, 'plantillas.js'), tipo: JS },
+  '/operaciones.mjs': { archivo: join(AQUI, 'operaciones.mjs'), tipo: JS },
+  // El motor de las plantillas: el mismo que usa la exportación.
+  ...Object.fromEntries(['dibujo', 'catalogo', 'motor'].map((n) => [`/motion/${n}.js`, { archivo: join(MOTION, n + '.js'), tipo: JS }])),
+  ...Object.fromEntries(IDS_PLANTILLAS.map((id) => [`/motion/plantillas/${id}.js`, { archivo: join(MOTION, 'plantillas', id + '.js'), tipo: JS }])),
 };
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_CUERPO = 1024 * 1024;
 const LATIDO = 25000;
 const ENLACE_VIGENTE = 10 * 60 * 1000;
@@ -166,6 +176,7 @@ export async function abrirEditor(raiz, { puerto = 0 } = {}) {
   const vigilantes = [
     vigilar(rutas.raiz, (_, archivo) => {
       if (archivo === 'edicion.json') conRetardo('edicion', () => avisar('edicion'));
+      if (archivo === 'marca.json') conRetardo('marca', () => avisar('marca'));
     }),
     vigilar(rutas.trabajo, (_, archivo) => {
       if (archivo && String(archivo).endsWith('.linea.json')) conRetardo('render', () => avisar('render'));
@@ -244,6 +255,26 @@ export async function abrirEditor(raiz, { puerto = 0 } = {}) {
         } catch (e) {
           return json(res, e.conflicto ? 409 : 400, { error: e.message });
         }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/marca') {
+        const cuerpo = await leerCuerpo(req);
+        if (!cuerpo.cambios || typeof cuerpo.cambios !== 'object' || Array.isArray(cuerpo.cambios)) return json(res, 400, { error: 'Faltan "cambios"' });
+        try {
+          guardarMarca(rutas.raiz, cuerpo.cambios);
+          return json(res, 200, { vista: vistaProyecto(rutas.raiz) });
+        } catch (e) {
+          return json(res, 400, { error: e.message });
+        }
+      }
+
+      const deMarca = /^\/media\/marca\/(logo|fuente)$/.exec(url.pathname);
+      if (req.method === 'GET' && deMarca) {
+        const { archivos, errores } = leerMarca(rutas.raiz);
+        const a = errores.length ? null : archivos[deMarca[1]];
+        if (!a) return texto(res, 404, 'No hay ' + deMarca[1]);
+        res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        return servirMedio(req, res, rutas.raiz, a.archivo, a.tipo);
       }
 
       if (req.method === 'POST' && url.pathname === '/api/render') {

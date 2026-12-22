@@ -9,6 +9,10 @@
 //   - Voz: cada voz toma el tramo [entrada, salida] de audio/<escena>.mp3 y
 //     suena en su segundo del video: el del inicio de su clip más "en", o "en"
 //     si es libre. Todas se mezclan en una sola pista.
+//   - Un clip de plantilla (motion/) no tiene toma: se dibuja con la marca del
+//     proyecto (lib/motion.mjs) y dura lo que dice, o lo que su voz vinculada,
+//     sin congelar nada. Sobre el escenario va a pantalla completa, encima de
+//     la ventana.
 // Después la imagen se compone sobre el escenario (lib/escenario.mjs) o se
 // concatena cruda, y se le pone la pista de voz y los subtítulos.
 //
@@ -24,10 +28,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { join } from 'node:path';
 import { resolverFfmpeg } from './entorno.mjs';
 import { leerEdicion } from './edicion.mjs';
+import { idiomaDe } from './guion.mjs';
 import { bloques, palabras, srt } from './subtitulos.mjs';
 import { detectarPausas, filtroAjuste, planAjuste } from './ajuste.mjs';
 import { COLOR_BT709, FUNDIDO, LIENZO, dibujarLaminas, filtroEscenario, geometria, textoBarra } from './escenario.mjs';
 import { exigirCarpetaPropia, exigirNoEnlace, tieneControl, tomarCandado } from './seguro.mjs';
+import { exigirMarca } from './marca.mjs';
+import { abrirMotor } from './motion.mjs';
+import { VERSION_MOTOR } from '../../motion/catalogo.js';
 
 export const FPS = 30;
 export const AVISO_CONGELADO = 1;   // s congelados a partir de los cuales se sugiere regrabar
@@ -82,18 +90,20 @@ export function abrirProyecto(proyecto, { usarEdicion = true } = {}) {
   const ff = ffmpegResuelto;
   if (!ff) throw new Error('no hay ffmpeg usable: corre primero preparar.mjs');
   const p = leerEdicion(proyecto, { usarArchivo: usarEdicion });
-  const usadas = [...new Set(p.edicion.clips.map((c) => c.escena))];
+  const usadas = [...new Set(p.edicion.clips.filter((c) => c.escena).map((c) => c.escena))];
   const faltan = usadas.filter((id) => !existsSync(join(p.rutas.video, id + '.mp4')));
   if (faltan.length) throw new Error('faltan videos (corre grabar.mjs): ' + faltan.join(', '));
 
   // Todas las tomas se llevan al tamaño (par) de la primera para poder concatenar.
+  // Si el montaje es solo de plantillas, el del lienzo.
   const sondeos = new Map();
   const medir = (archivo) => {
     const k = archivo + '|' + huella(archivo);
     if (!sondeos.has(k)) sondeos.set(k, sondear(ff.bin, archivo));
     return sondeos.get(k);
   };
-  const primero = medir(join(p.rutas.video, p.edicion.clips[0].escena + '.mp4'));
+  const primeraToma = p.edicion.clips.find((c) => c.escena);
+  const primero = primeraToma ? medir(join(p.rutas.video, primeraToma.escena + '.mp4')) : { ancho: LIENZO.w, alto: LIENZO.h };
   return {
     ...p,
     ff,
@@ -204,6 +214,19 @@ export function calcularMontaje(ctx, { ajuste = true } = {}) {
   });
 
   const clips = edicion.clips.map((c) => {
+    if (c.plantilla) {
+      // Dura lo que dice o lo que sus voces vinculadas: la plantilla se dibuja
+      // con ese largo y su final queda vivo, sin cuadros congelados.
+      const vinculadas = voces.filter((x) => x.voz.clip === c.id && x.existe);
+      const objetivo = vinculadas.length ? Math.max(...vinculadas.map((x) => x.voz.en + x.da)) + c.pausa_final : 0;
+      const total = Math.max(c.duracion, objetivo);
+      return {
+        clip: c, id: c.id, escena: null, plantilla: c.plantilla, video: null,
+        vi: 0, vf: c.duracion, dv: c.duracion, dvToma: c.duracion, recortaVideo: false,
+        objetivo, plan: null, dvAjustado: total, total, congelar: 0,
+        voces: vinculadas.map((x) => x.id), transicion: c.transicion,
+      };
+    }
     const video = join(rutas.video, c.escena + '.mp4');
     const dvToma = ctx.medir(video).duracion;
     const vi = acotar(c.entrada, 0, dvToma);
@@ -240,10 +263,13 @@ export function calcularMontaje(ctx, { ajuste = true } = {}) {
     const u = clips[clips.length - 1];
     const extra = finVoz - m.total;
     u.total += extra;
-    u.congelar += extra;
     u.alargado = extra;
+    if (u.plantilla) u.dvAjustado += extra;
+    else u.congelar += extra;
     ubicar(m, edicion.reemplazos);
-    m.avisos.push(`la voz termina ${extra.toFixed(1)} s después del último cuadro: se congela el final de ${u.id}`);
+    m.avisos.push(u.plantilla
+      ? `la voz termina ${extra.toFixed(1)} s después del último cuadro: se alarga la plantilla ${u.id}`
+      : `la voz termina ${extra.toFixed(1)} s después del último cuadro: se congela el final de ${u.id}`);
   }
 
   const sonando = voces.filter((x) => x.existe).sort((a, b) => a.inicio - b.inicio);
@@ -323,6 +349,59 @@ function pistaDeVoz(ctx, m, dir, usados) {
   return destino;
 }
 
+// El cuadro de toma que sostiene la ventana bajo la plantilla i: el primero
+// de la escena que sigue o, si no hay, el último de la anterior. Null si la
+// plantilla solo tiene plantillas al lado.
+function cuadroVecino(clips, i) {
+  const sig = clips.slice(i + 1).find((f) => !f.plantilla);
+  if (sig && clips.indexOf(sig) === i + 1) return { video: sig.video, t: sig.vi };
+  const ant = [...clips.slice(0, i)].reverse().find((f) => !f.plantilla);
+  if (ant && clips.indexOf(ant) === i - 1) return { video: ant.video, t: Math.max(ant.vi, ant.vf - 0.05) };
+  if (sig) return { video: sig.video, t: sig.vi };
+  if (ant) return { video: ant.video, t: Math.max(ant.vi, ant.vf - 0.05) };
+  return null;
+}
+
+// Dibuja los clips de plantilla que no estén ya en .trabajo/plantillas/, a
+// tamaño de lienzo (o de borrador), con el largo que les tocó en el montaje.
+// Devuelve Map(id del clip → MP4 crudo).
+async function dibujarPlantillas(ctx, m, o) {
+  const crudas = new Map();
+  const pendientes = m.clips.filter((f) => f.plantilla);
+  if (!pendientes.length) return crudas;
+  const { rutas, ff, guion } = ctx;
+  const marca = exigirMarca(rutas.raiz);
+  const lienzo = o.borrador ? BORRADOR : LIENZO;
+  const calidad = o.borrador ? 'borrador' : 'final';
+  const idioma = idiomaDe(guion);
+  const dir = join(rutas.trabajo, 'plantillas');
+  mkdirSync(dir, { recursive: true });
+  exigirCarpetaPropia(rutas.raiz, dir);
+  const usados = new Set();
+  let motor = null;
+  try {
+    for (const f of pendientes) {
+      const clip = { id: f.id, plantilla: f.plantilla, duracion: f.total, textos: f.clip.textos };
+      const nombre = `${f.id}-${clave({ v: VERSION_MOTOR, clip, marca: marca.huella, lienzo, fps: FPS, calidad, idioma })}.mp4`;
+      const destino = join(dir, nombre);
+      exigirNoEnlace(destino);
+      if (!existsSync(destino)) {
+        if (!motor) motor = await abrirMotor();
+        await motor.renderizar({
+          clip, marca: marca.marca, archivos: marca.archivos, ancho: lienzo.w, alto: lienzo.h, fps: FPS,
+          destino, ffmpeg: ff.bin, calidad, idioma,
+        });
+      }
+      usados.add(nombre);
+      crudas.set(f.id, destino);
+    }
+  } finally {
+    if (motor) await motor.cerrar();
+  }
+  podarClips(dir, usados);
+  return crudas;
+}
+
 // Arma el video. opciones: nombre, subtitulos, escenario, ajuste, borrador.
 // Devuelve { mp4, srt, montaje, total, medida, ... }.
 export async function montar(ctx, opciones = {}) {
@@ -352,14 +431,29 @@ export async function montar(ctx, opciones = {}) {
     const usados = new Set();
     const archivos = [];
     const reales = new Map();
+    const crudas = await dibujarPlantillas(ctx, m, o);
 
-    for (const f of m.clips) {
+    for (const [i, f] of m.clips.entries()) {
       const ajuste = f.plan ? filtroAjuste(f.plan, FPS) : null;
-      const vf = `[0:v]${ajuste ? ajuste + ',' : ''}scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}`
+      let entradaVideo;
+      let previo = ajuste ? ajuste + ',' : '';
+      if (f.plantilla && conEscenario) {
+        // Bajo una plantilla, la ventana sostiene el cuadro de la escena vecina:
+        // así, al fundirse la plantilla, aparece la escena y no un doble de la plantilla.
+        const vecino = cuadroVecino(m.clips, i);
+        entradaVideo = vecino
+          ? ['-ss', vecino.t.toFixed(3), ...entradaMp4(vecino.video)]
+          : ['-f', 'lavfi', '-i', `color=c=black:s=${W}x${H}:r=${FPS}`];
+        previo = 'trim=end_frame=1,loop=loop=-1:size=1,setpts=N/' + FPS + '/TB,';
+        f.video = vecino ? vecino.video : null;
+      } else {
+        if (f.plantilla) f.video = crudas.get(f.id);
+        entradaVideo = f.recortaVideo ? ['-ss', f.vi.toFixed(3), '-t', f.dv.toFixed(3), ...entradaMp4(f.video)] : entradaMp4(f.video);
+      }
+      const vf = `[0:v]${previo}scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${FPS}`
         + (f.congelar > 0.01 ? `,tpad=stop_mode=clone:stop_duration=${f.congelar.toFixed(3)}` : '')
         + ',format=yuv420p[v]';
-      const entradaVideo = f.recortaVideo ? ['-ss', f.vi.toFixed(3), '-t', f.dv.toFixed(3), ...entradaMp4(f.video)] : entradaMp4(f.video);
-      const nombre = `${f.id}-${clave({ v: 2, video: huella(f.video), entradaVideo, vf, total: f.total.toFixed(3), crf, preset })}.mp4`;
+      const nombre = `${f.id}-${clave({ v: 2, video: f.video ? huella(f.video) : null, entradaVideo, vf, total: f.total.toFixed(3), crf, preset })}.mp4`;
       const clip = join(clips, nombre);
       codificar(ff.bin, clip, [
         ...entradaVideo,
@@ -387,7 +481,8 @@ export async function montar(ctx, opciones = {}) {
 
     let medida;
     if (conEscenario) {
-      // Video: los clips por separado, compuestos sobre el escenario. Audio: la pista de voz.
+      // Video: los clips por separado, compuestos sobre el escenario; las
+      // plantillas, a pantalla completa encima. Audio: la pista de voz.
       const geo = geometria(W, H);
       const dirEscenario = join(rutas.trabajo, 'escenario');
       mkdirSync(dirEscenario, { recursive: true });
@@ -395,23 +490,33 @@ export async function montar(ctx, opciones = {}) {
       for (const f of ['fondo.png', 'marco.png', 'mascara.png', 'sello.txt']) exigirNoEnlace(join(dirEscenario, f));
       const laminas = await dibujarLaminas(dirEscenario, geo, textoBarra(g));
       const n = archivos.length;
+      const conPlantilla = m.clips.map((f, i) => ({ f, i })).filter(({ f }) => f.plantilla);
+      const superpuestos = conPlantilla.map(({ f, i }, k) => ({
+        entrada: n + 3 + k,
+        inicio: f.inicio,
+        duracion: reales.get(f.id) ?? f.total,
+        fundeEntrada: i > 0 && f.transicion === 'fundido',
+        fundeSalida: i < m.clips.length - 1 && m.clips[i + 1].transicion === 'fundido',
+      }));
+      const k = superpuestos.length;
       let grafo = filtroEscenario({
         n, duraciones: m.clips.map((f) => f.total), total: m.total, geo, anchoClip: W, altoClip: H, fps: FPS,
-        transiciones: m.clips.map((f) => f.transicion),
+        transiciones: m.clips.map((f) => f.transicion), superpuestos,
       });
       let salidaVideo = '[v]';
       if (o.borrador) {
         grafo += `;\n[v]scale=${BORRADOR.w}:${BORRADOR.h}:flags=bilinear[vb]`;
         salidaVideo = '[vb]';
       }
-      const s = pistaSubtitulos(n + 4);
+      const s = pistaSubtitulos(n + k + 4);
       ffmpeg(ff.bin, [
         ...archivos.flatMap(entradaMp4),
         '-i', laminas.fondo, '-i', laminas.marco, '-i', laminas.mascara,
+        ...conPlantilla.flatMap(({ f }) => entradaMp4(crudas.get(f.id))),
         ...SOLO_ARCHIVOS, '-i', voz,
         ...s.entrada,
         '-filter_complex', grafo,
-        '-map', salidaVideo, '-map', `${n + 3}:a`, ...s.map,
+        '-map', salidaVideo, '-map', `${n + k + 3}:a`, ...s.map,
         '-t', m.total.toFixed(3),
         '-c:v', 'libx264', '-preset', o.borrador ? 'ultrafast' : 'fast', '-crf', o.borrador ? '28' : '18', ...COLOR_BT709,
         '-c:a', 'copy', ...s.codec,

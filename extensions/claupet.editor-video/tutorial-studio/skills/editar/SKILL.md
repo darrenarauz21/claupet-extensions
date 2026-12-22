@@ -1,6 +1,6 @@
 ---
 name: editar
-description: Edita el montaje de un video-tutorial ya grabado sin volver a grabar ni gastar voz. Corta, parte, reordena o quita escenas, mueve la voz a otro punto o sobre otra escena, cambia fundidos por cortes, ajusta pausas y corrige subtítulos, y abre el editor visual en el navegador. Úsalo cuando pidan "edita el video", "corta esta parte", "quita el fundido", "cambia el orden de las escenas", "corrige el subtítulo", "abre el editor", "edit the video".
+description: Edita el montaje de un video-tutorial ya grabado sin volver a grabar ni gastar voz. Corta, parte, reordena o quita escenas, mueve la voz a otro punto o sobre otra escena, cambia fundidos por cortes, ajusta pausas, corrige subtítulos, agrega aperturas, portadas de capítulo y cierres animados con la marca del proyecto, y abre el editor visual en el navegador. Úsalo cuando pidan "edita el video", "corta esta parte", "quita el fundido", "cambia el orden de las escenas", "corrige el subtítulo", "ponle una intro", "agrega un cierre", "abre el editor", "edit the video".
 argument-hint: "[carpeta del proyecto] [qué cambiar]"
 ---
 
@@ -32,7 +32,10 @@ La persona puede estar editando el mismo proyecto en el navegador al mismo tiemp
 | `replacements_set` | Grafías fonéticas que se corrigen en los subtítulos (`["bakend", "backend"]`). |
 | `voice_settings` | Cómo suena la voz (voz, velocidad, expresión, estabilidad), del proyecto o de una escena. No regenera el audio. |
 | `render` | Borrador rápido (1280×720) o video final (`draft: false`). |
-| `frame_capture` | Un cuadro como imagen: del video armado (`time`) o de una toma cruda (`scene` + `take_time`). |
+| `template_list` | Plantillas de motion (apertura, rejilla, cortina, aurora, cierre), sus campos de texto y la marca del proyecto. |
+| `template_add`, `template_update` | Agregar un clip de plantilla a la pista de video; cambiar su plantilla, su duración (`duration`) o sus textos (`texts`). |
+| `brand_settings` | Leer o cambiar la marca del proyecto (`marca.json`): nombre, colores, fondos, logo y fuente. |
+| `frame_capture` | Un cuadro como imagen: del video armado (`time`), de una toma cruda (`scene` + `take_time`) o de un clip de plantilla (`clip` + `clip_time`, sin armar nada). |
 | `editor_open` | Abre el editor visual en el navegador de la persona. |
 
 Si las herramientas no existen, el servidor `editor` no arrancó. Pide a la persona que corra `/reload-plugins`.
@@ -47,9 +50,28 @@ Si las herramientas no existen, el servidor `editor` no arrancó. Pide a la pers
    - En `voice_*`, `start`, `end` y el `at` de `voice_split` son segundos del **audio** (`audio/<escena>.mp3`). Búscalos con `voice_words` y corta en el hueco entre dos palabras, nunca dentro de una. El `at` de `voice_add` y `voice_update` es la posición: desde el inicio del clip si está vinculada, o segundo del video si está libre.
    - Para partir una escena, elige un punto de la toma donde la imagen esté quieta.
    - Para poner la voz de una escena sobre el video de otra, usa `voice_add` sin `clip` (libre) o vinculada al clip de destino.
+   - Para una apertura, la portada de un capítulo, un mensaje o un cierre, agrega un **clip de plantilla** con `template_add` (ver abajo).
 5. **Aplicar** los cambios, uno por llamada, con la `revision` de la respuesta anterior.
 6. **Revisar.** Lee los `avisos` de `timeline_read` (voces que se pisan, voz sin audio, final congelado). Si la persona tiene el editor abierto, ya ve el resultado en vivo y no hace falta armar nada. Si no, arma un borrador con `render` y mira con `frame_capture` los puntos que cambiaste.
 7. **Entregar.** Cuando la persona apruebe, arma el final con `render` y `draft: false`. Informa la ruta de `salida/tutorial.mp4`, la duración y qué cambió.
+
+## Plantillas de motion
+
+Un clip de plantilla no tiene toma: se dibuja con la marca del proyecto y va a pantalla completa, encima del escenario. Sirve para abrir, separar capítulos, destacar un mensaje y cerrar.
+
+| Plantilla | Para qué | Fondo |
+|---|---|---|
+| `apertura` | Una barra con borde de luz escribe una frase y se abre en el título. | oscuro |
+| `rejilla` | Fichas de colores en onda que se recogen en una tarjeta con el mensaje. | claro |
+| `cortina` | Bandas de colores barren la pantalla y dejan la portada de un capítulo. | claro |
+| `aurora` | Aurora con los colores de la marca y una burbuja con onda de voz. | oscuro |
+| `cierre` | Cortes de color que se aceleran y aterrizan en el logo y la llamada a la acción. | claro |
+
+- Los campos y su largo máximo los da `template_list`; textos de una sola línea, cortos. El título es obligatorio salvo en `cierre`, que usa el nombre de la marca.
+- `duration` es opcional: cada plantilla tiene su duración natural. Si se le vincula una voz más larga, la plantilla se alarga sola y su final sigue en movimiento (no se congela).
+- La transición se cambia con `clip_update` (`transition`), como en cualquier clip. Una plantilla no se recorta ni se parte.
+- Antes de agregar plantillas, revisa la marca con `brand_settings`. Si el proyecto es de otra empresa, pide sus colores y su logo; no uses logos, nombres ni fuentes de terceros sin permiso. El logo y la fuente tienen que estar dentro de la carpeta del proyecto.
+- Para ver cómo queda sin armar el video: `frame_capture` con `clip` y `clip_time`.
 
 ## Qué no hace esta skill
 

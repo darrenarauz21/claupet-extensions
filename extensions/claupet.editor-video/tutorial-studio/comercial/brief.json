@@ -1,0 +1,16 @@
+{
+  "brand": "Afterhours",
+  "event": "Afterhours",
+  "city": "Londres",
+  "date": "24 ago",
+  "time": "22:00",
+  "currency": "£",
+  "unitPrice": 45,
+  "idioma": "es",
+  "blue": "#6c5ce7",
+  "purple": "#5b4bd6",
+  "highlight": "#8a7cf0",
+  "shade": "#4b37c9",
+  "lime": "#c2ff51",
+  "mint": "#6af2bb"
+}

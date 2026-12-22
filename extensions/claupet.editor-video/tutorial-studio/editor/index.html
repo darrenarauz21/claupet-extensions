@@ -27,6 +27,9 @@
       <h2 id="titulo-escenas" class="rotulo">Escenas</h2>
       <p class="ayuda">Arrastre una escena a la pista de video o a la de voz.</p>
       <ul id="lista-escenas" class="lista-escenas"></ul>
+      <h2 class="rotulo rotulo-plantillas">Plantillas</h2>
+      <p class="ayuda">Aperturas, capítulos y cierres con la marca del proyecto. Arrástrelas a la pista de video.</p>
+      <ul id="lista-plantillas" class="lista-escenas"></ul>
     </aside>
 
     <section class="visor" aria-label="Vista previa">
@@ -46,6 +49,7 @@
             <video id="video-toma" class="capa" playsinline preload="auto" hidden></video>
           </div>
         </div>
+        <canvas id="lienzo-plantilla" class="lienzo-plantilla" hidden></canvas>
         <p id="subtitulo" class="subtitulo" hidden></p>
       </div>
       <div class="transporte">
@@ -69,6 +73,8 @@
       <div id="panel-escenas" class="panel" role="tabpanel" aria-labelledby="pestana-escenas" hidden>
         <p class="ayuda">Arrastre una escena a la pista de video o a la de voz.</p>
         <ul id="lista-escenas-panel" class="lista-escenas"></ul>
+        <h2 class="rotulo rotulo-plantillas">Plantillas</h2>
+        <ul id="lista-plantillas-panel" class="lista-escenas"></ul>
       </div>
       <div id="panel-asistente" class="panel panel-asistente" role="tabpanel" aria-labelledby="pestana-asistente" hidden>
         <div id="conversacion" class="conversacion" aria-live="polite"></div>

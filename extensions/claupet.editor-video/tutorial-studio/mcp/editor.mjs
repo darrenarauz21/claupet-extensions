@@ -28,26 +28,48 @@
 //   voice_settings   cómo suena la voz (voz, velocidad, tono) del proyecto o de una escena
 //   voice_generate   genera la voz de las escenas (Claupet por defecto, o ElevenLabs)
 //   render           borrador rápido o video final
-//   frame_capture    un cuadro del video o de una toma, como imagen
+//   template_list    plantillas de motion y la marca del proyecto
+//   template_add     agrega un clip de plantilla (apertura, capítulo, mensaje, cierre)
+//   template_update  cambia la plantilla, la duración o los textos de un clip de plantilla
+//   brand_settings   lee o cambia la marca del proyecto (marca.json)
+//   frame_capture    un cuadro del video, de una toma o de un clip de plantilla, como imagen
+//   film_create      crea un film de producto de ejemplo (film.json)
+//   film_check       valida un film y muestra su línea de tiempo
+//   film_frames      cuadros de un film, como imágenes
+//   film_render      arma el film (salida/film.mp4)
+//   commercial_create, commercial_frames, commercial_render
+//                    comerciales animados: de venta (checkout, pago, aforo,
+//                    agotado) o de una app de agentes de IA
+//   audio_providers  qué proveedores de música y efectos están listos
+//   music_generate   genera una pista de música (ACE-Step local o remoto, o ElevenLabs)
+//   sound_generate   genera un efecto de sonido (ElevenLabs)
 //   editor_open      abre la página del editor en el navegador
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { compactar, guardarEdicion, leerEdicion } from '../scripts/lib/edicion.mjs';
 import { abrirProyecto, calcularMontaje, entradaMp4, localDeToma } from '../scripts/lib/montaje.mjs';
 import {
-  actualizarClip, actualizarVoz, agregarClip, agregarVoz, fijarReemplazos, moverClip, partirClip, partirVoz, quitarClip, quitarVoz,
+  actualizarClip, actualizarPlantilla, actualizarVoz, agregarClip, agregarPlantilla, agregarVoz, fijarReemplazos, moverClip,
+  partirClip, partirVoz, quitarClip, quitarVoz,
 } from '../scripts/lib/operaciones.mjs';
 import { NOMBRE_VALIDO, estadoRender, lanzarRender, palabrasDeEscena, vistaProyecto } from '../scripts/lib/proyecto.mjs';
 import { abrirEditor, abrirNavegador, cerrarEditores } from '../scripts/lib/servidor-editor.mjs';
 import { ajustesDeEscena, guardarAjustesVoz, regenerarVoces, resumenVoces } from '../scripts/lib/voces.mjs';
 import { faltaPara, motorDe } from '../scripts/lib/motor-voz.mjs';
 import { archivoDelProyecto, estaDentro, worktreeGit } from '../scripts/lib/seguro.mjs';
+import { idiomaDe } from '../scripts/lib/guion.mjs';
+import { exigirMarca, guardarMarca, leerMarca } from '../scripts/lib/marca.mjs';
+import { abrirMotor } from '../scripts/lib/motion.mjs';
+import { IDS_PLANTILLAS, describirPlantillas, plantillaPorId } from '../motion/catalogo.js';
+import { cuadrosFilm, filmDeEjemplo, leerFilm, renderFilm, rutasFilm, tablaFilm } from '../scripts/lib/film.mjs';
+import { DURACION as DURACION_COMERCIAL, BPM as BPM_COMERCIAL, comercialDeEjemplo, cuadrosComercial, leerComercial, NOMBRES_PELICULAS, renderComercial, rutasComercial } from '../scripts/lib/comercial.mjs';
+import { ErrorSonido, PROVEEDORES, estadoSonido, generarSonido } from '../scripts/lib/sonido/index.mjs';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const ANCHO_CAPTURA = 960;
 const PREPARAR = fileURLToPath(new URL('../scripts/preparar.mjs', import.meta.url));
 
@@ -61,6 +83,9 @@ const ID_CLIP = { type: 'string', description: 'id del clip (pista de video).' }
 const ID_VOZ = { type: 'string', description: 'id de la voz (pista de voz).' };
 const ESCENA = { type: 'string', description: 'id de la escena del guion.' };
 const segundos = (d) => ({ type: 'number', minimum: 0, description: d });
+const PLANTILLA = { type: 'string', enum: [...IDS_PLANTILLAS], description: 'id de la plantilla (los campos de cada una los da template_list).' };
+const TEXTOS = { type: 'object', description: 'Textos de la plantilla, { campo: texto } en una sola línea cada uno. Los campos y su largo máximo los da template_list.' };
+const COLOR_O_NULL = (d) => ({ type: ['string', 'null'], description: d + ' #RRGGBB; null vuelve al valor por defecto.' });
 const conProyecto = (props, required) => ({ type: 'object', properties: { project: PROYECTO, ...props }, required: ['project', ...required] });
 
 const HERRAMIENTAS = [
@@ -193,14 +218,141 @@ const HERRAMIENTAS = [
     }, []),
   },
   {
+    name: 'template_list',
+    description: 'Lista las plantillas de motion que se pueden poner en la pista de video (apertura con halo, rejilla en onda, cortina de capítulo, aurora con burbuja, cierre con cortes de marca), con sus campos de texto y su duración, y la marca del proyecto con la que se dibujan (marca.json).',
+    inputSchema: conProyecto({}, []),
+  },
+  {
+    name: 'template_add',
+    description: 'Agrega un clip de plantilla de motion a la pista de video: una apertura, la portada de un capítulo, un mensaje o un cierre, dibujados con la marca del proyecto. No necesita toma. Si se le vincula una voz más larga, la plantilla se alarga sin congelarse. Transición y pausa final se cambian con clip_update.',
+    inputSchema: conProyecto({
+      revision: REVISION, template: PLANTILLA, texts: TEXTOS,
+      duration: { type: 'number', minimum: 2, maximum: 60, description: 's que dura; por defecto, la duración natural de la plantilla.' },
+      id: { type: 'string', description: 'id del clip; por defecto el de la plantilla (o con sufijo si ya existe).' },
+      index: { type: 'integer', minimum: 0, description: 'Posición en la pista de video (0 = primero); por defecto al final.' },
+    }, ['revision', 'template']),
+  },
+  {
+    name: 'template_update',
+    description: 'Cambia un clip de plantilla: otra plantilla (los textos que no son de la nueva se descartan), su duración o sus textos. Los textos se mezclan con los que tiene; "" o null borra uno y vuelve a su valor por defecto.',
+    inputSchema: conProyecto({
+      revision: REVISION, id: ID_CLIP, template: PLANTILLA, texts: TEXTOS,
+      duration: { type: ['number', 'null'], minimum: 2, maximum: 60, description: 's que dura; null vuelve a la duración natural.' },
+    }, ['revision', 'id']),
+  },
+  {
+    name: 'brand_settings',
+    description: 'Lee o cambia la marca de un tutorial o de un film (marca.json), con la que se dibujan todas las plantillas. Sin campos, solo la lee. Los colores van del principal al último; el logo y la fuente son rutas relativas al proyecto. null en un campo lo vuelve al valor por defecto. Cambiar la marca rehace los clips de plantilla en el próximo render.',
+    inputSchema: conProyecto({
+      name: { type: ['string', 'null'], description: 'Nombre de la marca (lo usa el cierre).' },
+      colors: { type: ['array', 'null'], items: { type: 'string' }, description: 'De 2 a 8 colores #RRGGBB; el primero es el principal.' },
+      dark: COLOR_O_NULL('Fondo oscuro.'),
+      light: COLOR_O_NULL('Fondo claro.'),
+      logo: { type: ['string', 'null'], description: 'Logo: ruta relativa al proyecto (SVG, PNG, JPG o WebP, hasta 5 MB), por ejemplo marca/logo.svg.' },
+      font: { type: ['string', 'null'], description: 'Fuente: ruta relativa al proyecto (TTF, OTF, WOFF o WOFF2, hasta 10 MB). Debe tener licencia para incrustarla en video.' },
+    }, []),
+  },
+  {
     name: 'frame_capture',
-    description: 'Devuelve un cuadro como imagen PNG. Con "time": un segundo del video armado (el borrador, o el final con source="final"). Con "scene" y "take_time": un segundo de la toma cruda de esa escena, para elegir dónde cortar.',
+    description: 'Devuelve un cuadro como imagen PNG. Con "time": un segundo del video armado (el borrador, o el final con source="final"). Con "scene" y "take_time": un segundo de la toma cruda de esa escena, para elegir dónde cortar. Con "clip" y "clip_time": un segundo de un clip de plantilla, dibujado al momento (no hace falta armar el video).',
     inputSchema: conProyecto({
       time: segundos('Segundo del video armado.'),
       source: { type: 'string', enum: ['draft', 'final'], description: 'Qué video armado: el borrador (por defecto) o el final.' },
       scene: { type: 'string', description: 'id de la escena cuya toma cruda se mira.' },
       take_time: segundos('Segundo de la toma cruda.'),
+      clip: { type: 'string', description: 'id de un clip de plantilla.' },
+      clip_time: segundos('Segundo desde el inicio del clip de plantilla.'),
     }, []),
+  },
+  {
+    name: 'film_create',
+    description: 'Crea un film de producto: una pieza de motion hecha solo de plantillas, con la marca del proyecto, música y voces opcionales, sin grabar pantalla. Deja un film.json de ejemplo con las cinco plantillas en la carpeta (no pisa uno que exista). Edita film.json para cambiar escenas, textos, duraciones y audio (formato en skills/film/referencia.md) y la marca con brand_settings.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Carpeta del film, por ejemplo films/<slug>; dentro de la carpeta de trabajo.' }, title: { type: 'string', description: 'Título del producto.' } }, required: ['project'] },
+  },
+  {
+    name: 'film_check',
+    description: 'Valida film.json y muestra la línea de tiempo del film (escenas, segundos, transiciones, voces y música) y los avisos de la marca.',
+    inputSchema: { type: 'object', properties: { project: { type: 'string', description: 'Carpeta del film (la que tiene film.json).' } }, required: ['project'] },
+  },
+  {
+    name: 'film_frames',
+    description: 'Dibuja cuadros del film en los segundos pedidos y los devuelve como imágenes, sin armar el video. Úsalo para revisar antes de render.',
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Carpeta del film.' },
+      times: { type: 'array', items: { type: 'number' }, description: 'Segundos del film (hasta 6).' },
+    }, required: ['project', 'times'] },
+  },
+  {
+    name: 'film_render',
+    description: 'Arma el film: draft=true (por defecto) hace salida/film-borrador.mp4 en 1280x720, rápido; draft=false hace salida/film.mp4 con el tamaño y los fps de film.json. Solo redibuja las escenas que cambiaron.',
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Carpeta del film.' },
+      draft: { type: 'boolean', description: 'Borrador rápido (true) o video final (false).' },
+    }, required: ['project'] },
+  },
+  {
+    name: 'commercial_create',
+    description: `Crea un comercial animado de ${DURACION_COMERCIAL} s. film="venta": un pase o producto pasa por el checkout, se paga, un contador llena el aforo y termina en "Agotado" y la marca. film="agentes", para una app o consola de agentes de IA: una instrucción, los pasos del agente en vivo, tres agentes a la vez, el plan que avanza y la marca. Lo que se ve es simulado. Deja un comercial.json de ejemplo (no pisa uno que exista); edítalo con los campos de skills/comercial/referencia.md. La marca sale de marca.json (brand_settings).`,
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Carpeta del comercial, por ejemplo comerciales/<slug>; dentro de la carpeta de trabajo.' },
+      film: { type: 'string', enum: NOMBRES_PELICULAS, description: 'La película: venta (por defecto) o agentes.' },
+      event: { type: 'string', description: 'Solo venta: nombre corto del evento o producto (hasta 14 caracteres).' },
+      city: { type: 'string', description: 'Solo venta: ciudad (hasta 16 caracteres).' },
+      language: { type: 'string', enum: ['es', 'en'], description: 'Idioma de los textos de la película.' },
+    }, required: ['project'] },
+  },
+  {
+    name: 'commercial_frames',
+    description: 'Dibuja cuadros del comercial en los segundos pedidos y los devuelve como imágenes. En venta, revisa la apertura (1.5), los dos totales (3.6 y 4.3), el paso al primer asiento (5.2), el contador (8.7), "Agotado" (9.6) y la marca final (12.2). En agentes, la instrucción (1.7), el diff (4.2), los tres agentes (6.1), el plan (8.5) y la marca (12.2).',
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Carpeta del comercial.' },
+      times: { type: 'array', items: { type: 'number' }, description: `Segundos (hasta 6), de 0 a ${DURACION_COMERCIAL}.` },
+    }, required: ['project', 'times'] },
+  },
+  {
+    name: 'commercial_render',
+    description: 'Arma el comercial: salida/comercial.html (para abrir en un navegador con WebGL2) y el MP4. draft=true (por defecto): salida/comercial-borrador.mp4 en 960 px a 30 fps; draft=false: salida/comercial.mp4 en 1920 px, 60 fps y 5 muestras por cuadro (tarda varios minutos).',
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Carpeta del comercial.' },
+      draft: { type: 'boolean', description: 'Borrador rápido (true) o video final (false).' },
+      width: { type: 'integer', enum: [640, 960, 1280, 1920, 3840], description: 'Solo el final: ancho en px.' },
+      fps: { type: 'integer', enum: [24, 30, 60], description: 'Solo el final: cuadros por segundo.' },
+    }, required: ['project'] },
+  },
+  {
+    name: 'audio_providers',
+    description: 'Dice qué proveedores de música y efectos están listos: acestep (ACE-Step 1.5, el modelo abierto, en esta máquina o en un servidor propio con clave) y elevenlabs (música y efectos con la clave de ElevenLabs; gasta créditos).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'music_generate',
+    description: `Genera una pista de música y la guarda en <project>/audio/<name>.mp3 (con <name>.json de lo pedido). Para un film, ponla en film.json (audio.musica); para un comercial, en comercial.json (musica), a ${BPM_COMERCIAL} BPM y ${Math.ceil(DURACION_COMERCIAL)} s o más. Pide confirmación antes: ElevenLabs gasta créditos y ACE-Step puede tardar minutos.`,
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Carpeta de un tutorial, un film o un comercial.' },
+      name: { type: 'string', description: 'Nombre del archivo, sin extensión (letras, números, - y _).' },
+      prompt: { type: 'string', description: 'Cómo suena: género, instrumentos, energía, sin marcas ni artistas reales.' },
+      duration: { type: 'number', description: 'Segundos (ACE-Step: 10 a 600; ElevenLabs: 3 a 600).' },
+      provider: { type: 'string', enum: [...PROVEEDORES.musica], description: 'Por defecto acestep.' },
+      bpm: { type: 'integer', minimum: 30, maximum: 300, description: 'Solo ACE-Step.' },
+      key: { type: 'string', description: 'Solo ACE-Step: tonalidad, por ejemplo "C Major" o "Am".' },
+      time_signature: { type: 'integer', enum: [2, 3, 4, 6], description: 'Solo ACE-Step: compás.' },
+      lyrics: { type: 'string', description: 'Solo ACE-Step: letra con [verse], [chorus]...; sin letra es instrumental.' },
+      seed: { type: 'integer', minimum: 0, description: 'Solo ACE-Step: semilla para repetir un resultado.' },
+      replace: { type: 'boolean', description: 'Reemplazar un archivo con el mismo nombre.' },
+    }, required: ['project', 'name', 'prompt', 'duration'] },
+  },
+  {
+    name: 'sound_generate',
+    description: 'Genera un efecto de sonido (un clic, un whoosh, una campana de pago) con ElevenLabs y lo guarda en <project>/audio/<name>.mp3. En un film se pone en audio.efectos con su segundo. Gasta créditos: pide confirmación antes.',
+    inputSchema: { type: 'object', properties: {
+      project: { type: 'string', description: 'Carpeta de un tutorial, un film o un comercial.' },
+      name: { type: 'string', description: 'Nombre del archivo, sin extensión.' },
+      prompt: { type: 'string', description: 'Qué se oye, en una frase.' },
+      duration: { type: 'number', minimum: 0.5, maximum: 30, description: 'Segundos; sin ella, la elige el servicio.' },
+      prompt_influence: { type: 'number', minimum: 0, maximum: 1, description: 'Qué tan literal (por defecto 0.3).' },
+      loop: { type: 'boolean', description: 'Que se pueda repetir sin cortes.' },
+      replace: { type: 'boolean', description: 'Reemplazar un archivo con el mismo nombre.' },
+    }, required: ['project', 'name', 'prompt'] },
   },
   {
     name: 'editor_open',
@@ -226,23 +378,40 @@ const RAICES = [
   ...String(process.env.TUTORIAL_STUDIO_PROYECTOS || '').split(delimiter).filter(Boolean),
 ];
 
-function carpeta(a) {
-  if (!a.project || typeof a.project !== 'string') throw new ErrorUsuario('Falta "project": la carpeta del tutorial.');
-  let raiz = resolve(a.project);
+// Ubica la carpeta de un proyecto (tutorial o film) por el archivo que la define.
+function ubicarCarpeta(valor, archivo, queEs) {
+  if (!valor || typeof valor !== 'string') throw new ErrorUsuario('Falta "project": la carpeta del proyecto.');
+  let raiz = resolve(valor);
   // Una ruta relativa que no está en la copia de la sesión se busca en el mismo
   // lugar de la carpeta principal del repositorio.
-  if (!existsSync(join(raiz, 'guion.json')) && WORKTREE && !isAbsolute(a.project)) {
-    const enPrincipal = resolve(WORKTREE.principal, relative(WORKTREE.raiz, process.cwd()), a.project);
-    if (existsSync(join(enPrincipal, 'guion.json'))) raiz = enPrincipal;
+  if (!existsSync(join(raiz, archivo)) && WORKTREE && !isAbsolute(valor)) {
+    const enPrincipal = resolve(WORKTREE.principal, relative(WORKTREE.raiz, process.cwd()), valor);
+    if (existsSync(join(enPrincipal, archivo))) raiz = enPrincipal;
   }
-  if (!existsSync(join(raiz, 'guion.json'))) throw new ErrorUsuario(`${raiz} no tiene guion.json: no es un proyecto de /tutorial.`);
+  if (!existsSync(join(raiz, archivo))) throw new ErrorUsuario(`${raiz} no tiene ${archivo}: ${queEs}.`);
+  exigirPermitida(raiz);
+  return raiz;
+}
+
+function exigirPermitida(raiz) {
   const permitida = RAICES.some((r) => { try { return estaDentro(r, raiz); } catch { return false; } });
   if (!permitida) {
     const donde = WORKTREE ? `${process.cwd()} ni de la carpeta principal del repositorio (${WORKTREE.principal})` : process.cwd();
     throw new ErrorUsuario(`${raiz} está fuera de la carpeta de trabajo (${donde}). Para editar proyectos de otra carpeta, agrégala a la variable TUTORIAL_STUDIO_PROYECTOS.`);
   }
-  return raiz;
 }
+
+const carpeta = (a) => ubicarCarpeta(a.project, 'guion.json', 'no es un proyecto de /tutorial');
+const carpetaFilm = (a) => ubicarCarpeta(a.project, 'film.json', 'no es un film (créalo con film_create)');
+const carpetaComercial = (a) => ubicarCarpeta(a.project, 'comercial.json', 'no es un comercial (créalo con commercial_create)');
+// La marca y el audio valen para un tutorial, un film o un comercial.
+function carpetaDeTrabajo(a) {
+  const raiz = resolve(String(a.project || ''));
+  if (existsSync(join(raiz, 'film.json'))) return carpetaFilm(a);
+  if (existsSync(join(raiz, 'comercial.json'))) return carpetaComercial(a);
+  return carpeta(a);
+}
+const carpetaConMarca = carpetaDeTrabajo;
 
 // Comprueba los tipos de los argumentos contra el esquema de la herramienta.
 // El cliente no siempre lo hace, y un tipo equivocado no debe llegar al código.
@@ -366,6 +535,42 @@ function voiceUpdate(a) {
     subtitulos: a.subtitles == null ? a.subtitles : a.subtitles.map((s) => ({ ini: s.start, fin: s.end, texto: s.text })),
   }, { inicios }));
 }
+// --- Plantillas y marca -----------------------------------------------------------
+
+const camposDe = (id) => (plantillaPorId(id) ? plantillaPorId(id).campos.map((c) => c.clave) : undefined);
+
+function templateList(a) {
+  const raiz = carpeta(a);
+  const { guion } = leer(a);
+  const m = leerMarca(raiz);
+  return JSON.stringify({
+    plantillas: describirPlantillas(idiomaDe(guion)),
+    marca: { archivo: m.existe ? 'marca.json' : 'sin marca.json (marca por defecto)', ...m.marca, logo: m.cruda.logo ?? null, fuente: m.cruda.fuente ?? null, errores: m.errores },
+  }, null, 1);
+}
+
+const templateAdd = (a) => cambiar(a, (ed) => {
+  agregarPlantilla(ed, IDS_PLANTILLAS, a.template, { id: a.id, indice: a.index, duracion: a.duration, textos: a.texts });
+});
+
+const templateUpdate = (a) => cambiar(a, (ed) => {
+  const actual = ed.clips.find((c) => c.id === a.id);
+  const destino = a.template ?? (actual && actual.plantilla);
+  actualizarPlantilla(ed, a.id, { plantilla: a.template, duracion: a.duration, textos: a.texts }, { plantillas: IDS_PLANTILLAS, campos: camposDe(destino) });
+});
+
+function brandSettings(a) {
+  const raiz = carpetaConMarca(a);
+  const mapa = { name: 'nombre', colors: 'colores', dark: 'oscuro', light: 'claro', logo: 'logo', font: 'fuente' };
+  const cambios = {};
+  for (const [k, campo] of Object.entries(mapa)) if (a[k] !== undefined) cambios[campo] = a[k];
+  let m;
+  try { m = Object.keys(cambios).length ? guardarMarca(raiz, cambios) : leerMarca(raiz); }
+  catch (e) { throw new ErrorUsuario(e.message); }
+  const encabezado = Object.keys(cambios).length ? 'OK marca.json guardado' : (m.existe ? 'marca.json' : 'Sin marca.json: se usa la marca por defecto');
+  return `${encabezado}\n` + JSON.stringify({ ...m.marca, logo: m.cruda.logo ?? null, fuente: m.cruda.fuente ?? null, errores: m.errores }, null, 1);
+}
+
 const voiceSplit = (a) => cambiar(a, (ed) => partirVoz(ed, a.id, a.at, { nuevoId: a.new_id }).nota);
 const voiceRemove = (a) => cambiar(a, (ed) => { quitarVoz(ed, a.id); });
 const replacementsSet = (a) => cambiar(a, (ed) => { fijarReemplazos(ed, a.pairs); });
@@ -409,10 +614,41 @@ async function render(a) {
   return r.texto;
 }
 
-function frameCapture(a) {
+// Un cuadro de un clip de plantilla, dibujado con el motor de exportación.
+async function cuadroDePlantilla(ctx, a) {
+  let m;
+  try { m = calcularMontaje(ctx); } catch (e) { throw new ErrorUsuario(e.message); }
+  const f = m.clips.find((x) => x.id === a.clip);
+  if (!f) throw new ErrorUsuario(`No hay un clip "${a.clip}". Los clips son: ${m.clips.map((x) => x.id).join(', ')}`);
+  if (!f.plantilla) throw new ErrorUsuario(`"${a.clip}" es un clip de una toma: usa scene y take_time.`);
+  const t = a.clip_time ?? 0;
+  if (t > f.total) throw new ErrorUsuario(`El segundo ${t} queda fuera: el clip dura ${f.total.toFixed(2)} s.`);
+  let marca;
+  try { marca = exigirMarca(ctx.rutas.raiz); } catch (e) { throw new ErrorUsuario(e.message); }
+  let motor;
+  try {
+    motor = await abrirMotor();
+    const [png] = await motor.cuadros({
+      clip: { id: f.id, plantilla: f.plantilla, duracion: f.total, textos: f.clip.textos },
+      marca: marca.marca, archivos: marca.archivos, ancho: ANCHO_CAPTURA, alto: Math.round(ANCHO_CAPTURA * 9 / 16),
+      tiempos: [t], idioma: idiomaDe(ctx.guion),
+    });
+    return [
+      { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+      { type: 'text', text: `plantilla ${f.plantilla} (${f.id}) en ${t} s de ${f.total.toFixed(2)} s` },
+    ];
+  } catch (e) {
+    throw e instanceof ErrorUsuario ? e : new ErrorUsuario(e.message);
+  } finally {
+    if (motor) await motor.cerrar();
+  }
+}
+
+async function frameCapture(a) {
   const ctx = (() => {
     try { return abrirProyecto(carpeta(a)); } catch (e) { throw e instanceof ErrorUsuario ? e : new ErrorUsuario(e.message); }
   })();
+  if (a.clip !== undefined) return cuadroDePlantilla(ctx, a);
   let archivo;
   let t;
   let titulo;
@@ -423,7 +659,7 @@ function frameCapture(a) {
     t = a.take_time ?? 0;
     titulo = `toma ${a.scene} en ${t} s`;
   } else {
-    if (a.time === undefined) throw new ErrorUsuario('Pasa "time" (segundo del video armado) o "scene" con "take_time".');
+    if (a.time === undefined) throw new ErrorUsuario('Pasa "time" (segundo del video armado), "scene" con "take_time" o "clip" con "clip_time".');
     const nombre = a.source === 'final' ? 'tutorial' : 'borrador';
     const estado = estadoRender(ctx.rutas, nombre, ctx.edicion.revision);
     if (!estado.existe) throw new ErrorUsuario(`No hay salida/${nombre}.mp4: corre render${nombre === 'borrador' ? '' : ' con draft=false'}.`);
@@ -441,6 +677,119 @@ function frameCapture(a) {
     { type: 'image', data: r.stdout.toString('base64'), mimeType: 'image/png' },
     { type: 'text', text: titulo },
   ];
+}
+
+// --- Film de producto ----------------------------------------------------------------
+
+const MAX_CUADROS_FILM = 6;
+
+function filmCreate(a) {
+  if (typeof a.project !== 'string' || !a.project.trim()) throw new ErrorUsuario('Falta "project": la carpeta del film.');
+  const raiz = resolve(a.project);
+  // La carpeta puede no existir todavía: se revisa la más cercana que sí existe.
+  let existente = raiz;
+  while (!existsSync(existente)) existente = resolve(existente, '..');
+  exigirPermitida(existente);
+  const rutas = rutasFilm(raiz);
+  if (existsSync(rutas.film)) throw new ErrorUsuario(`${rutas.film} ya existe: edítalo o revísalo con film_check.`);
+  mkdirSync(raiz, { recursive: true });
+  exigirPermitida(raiz);
+  writeFileSync(rutas.film, JSON.stringify(filmDeEjemplo(a.title || 'Mi producto'), null, 2) + '\n', { flag: 'wx' });
+  return `OK ${rutas.film}\n` + tablaFilm(leerFilm(raiz).film) + '\nLa marca se cambia con brand_settings (marca.json en la misma carpeta).';
+}
+
+function filmCheck(a) {
+  const raiz = carpetaFilm(a);
+  try {
+    const { film } = leerFilm(raiz);
+    const marca = leerMarca(raiz);
+    return tablaFilm(film) + (marca.errores.length ? '\nMarca con errores:\n  - ' + marca.errores.join('\n  - ') : `\nMarca: ${marca.existe ? 'marca.json' : 'por defecto (sin marca.json)'}`);
+  } catch (e) { throw new ErrorUsuario(e.message); }
+}
+
+async function filmFrames(a) {
+  const raiz = carpetaFilm(a);
+  const tiempos = (a.times || []).filter((t) => typeof t === 'number' && Number.isFinite(t) && t >= 0).slice(0, MAX_CUADROS_FILM);
+  if (!tiempos.length) throw new ErrorUsuario('Pasa "times": segundos del film.');
+  try {
+    const cuadros = await cuadrosFilm(raiz, tiempos, { ancho: ANCHO_CAPTURA });
+    return cuadros.flatMap((c) => [
+      { type: 'image', data: c.png.toString('base64'), mimeType: 'image/png' },
+      { type: 'text', text: `${c.t} s · escena ${c.escena}` },
+    ]);
+  } catch (e) { throw e instanceof ErrorUsuario ? e : new ErrorUsuario(e.message); }
+}
+
+async function filmRender(a) {
+  const raiz = carpetaFilm(a);
+  const pasos = [];
+  try {
+    const r = await renderFilm(raiz, { borrador: a.draft !== false, avance: (t) => pasos.push(t) });
+    return `OK ${r.mp4} · ${r.total.toFixed(2)} s · ${r.tamano} · ${r.fps} fps\n` + pasos.map((p) => '· ' + p).join('\n');
+  } catch (e) { throw new ErrorUsuario(e.message); }
+}
+
+// --- Comerciales animados ---------------------------------------------------------------
+
+function commercialCreate(a) {
+  if (typeof a.project !== 'string' || !a.project.trim()) throw new ErrorUsuario('Falta "project": la carpeta del comercial.');
+  if (a.film !== undefined && !NOMBRES_PELICULAS.includes(a.film)) throw new ErrorUsuario(`"film" debe ser ${NOMBRES_PELICULAS.join(' o ')}.`);
+  const raiz = resolve(a.project);
+  let existente = raiz;
+  while (!existsSync(existente)) existente = resolve(existente, '..');
+  exigirPermitida(existente);
+  const rutas = rutasComercial(raiz);
+  if (existsSync(rutas.comercial)) throw new ErrorUsuario(`${rutas.comercial} ya existe: edítalo o míralo con commercial_frames.`);
+  mkdirSync(raiz, { recursive: true });
+  exigirPermitida(raiz);
+  const ejemplo = comercialDeEjemplo({ pelicula: a.film, evento: a.event || undefined, ciudad: a.city || undefined, idioma: a.language || 'es' });
+  writeFileSync(rutas.comercial, JSON.stringify(ejemplo, null, 2) + '\n', { flag: 'wx' });
+  try { leerComercial(raiz); } catch (e) { throw new ErrorUsuario(e.message); }
+  return `OK ${rutas.comercial}\n${JSON.stringify(ejemplo, null, 1)}\nLa marca (nombre, colores, logo) se cambia con brand_settings.`;
+}
+
+async function commercialFrames(a) {
+  const raiz = carpetaComercial(a);
+  const tiempos = (a.times || []).filter((t) => typeof t === 'number' && Number.isFinite(t) && t >= 0 && t <= DURACION_COMERCIAL).slice(0, 6);
+  if (!tiempos.length) throw new ErrorUsuario(`Pasa "times": segundos de 0 a ${DURACION_COMERCIAL}.`);
+  try {
+    const cuadros = await cuadrosComercial(raiz, tiempos, { ancho: 960 });
+    return cuadros.flatMap((c) => [
+      { type: 'image', data: c.jpg.toString('base64'), mimeType: 'image/jpeg' },
+      { type: 'text', text: `${c.t} s` },
+    ]);
+  } catch (e) { throw new ErrorUsuario(e.message); }
+}
+
+async function commercialRender(a) {
+  const raiz = carpetaComercial(a);
+  try {
+    const r = await renderComercial(raiz, { borrador: a.draft !== false, ancho: a.width, fps: a.fps });
+    return `OK ${r.mp4} · ${r.cuadros} cuadros · ${r.ancho} px · ${r.fps} fps\nHTML: ${r.html}`;
+  } catch (e) { throw new ErrorUsuario(e.message); }
+}
+
+// --- Música y efectos ----------------------------------------------------------------
+
+async function audioProviders() {
+  const estado = await estadoSonido();
+  return estado.map((p) => `${p.disponible ? 'listo' : 'no disponible'} · ${p.proveedor} (${p.sirve_para.join(', ')}): ${p.detalle}`).join('\n')
+    + '\nACE-Step en esta máquina: `node <extensión>/tutorial-studio/scripts/sonido.mjs preparar-acestep` y luego `iniciar-acestep`. Un servidor propio: ajustes de la extensión (dirección y clave de ACE-Step).';
+}
+
+async function generar(a, tipo) {
+  const raiz = carpetaDeTrabajo(a);
+  const pedido = tipo === 'musica'
+    ? { tipo, proveedor: a.provider || 'acestep', nombre: a.name, descripcion: a.prompt, duracion: a.duration, bpm: a.bpm, tonalidad: a.key, compas: a.time_signature, letra: a.lyrics, semilla: a.seed, reemplazar: !!a.replace }
+    : { tipo, proveedor: 'elevenlabs', nombre: a.name, descripcion: a.prompt, duracion: a.duration, influencia: a.prompt_influence, bucle: a.loop, reemplazar: !!a.replace };
+  for (const k of Object.keys(pedido)) if (pedido[k] === undefined) delete pedido[k];
+  const pasos = [];
+  try {
+    const r = await generarSonido(raiz, pedido, { avance: (t) => pasos.push(t) });
+    return `OK ${r.relativo} (${r.proveedor}, ${Math.round(r.bytes / 1024)} KB)\n` + pasos.map((p) => '· ' + p).join('\n');
+  } catch (e) {
+    throw new ErrorUsuario(e instanceof ErrorSonido ? e.message : 'No se pudo generar el audio: ' + e.message);
+  }
 }
 
 // El servidor de la página vive dentro de este proceso: se cierra con la sesión.
@@ -470,7 +819,21 @@ const ACCIONES = {
   voice_settings: voiceSettings,
   voice_generate: voiceGenerate,
   render,
+  template_list: templateList,
+  template_add: templateAdd,
+  template_update: templateUpdate,
+  brand_settings: brandSettings,
   frame_capture: frameCapture,
+  film_create: filmCreate,
+  film_check: filmCheck,
+  film_frames: filmFrames,
+  film_render: filmRender,
+  commercial_create: commercialCreate,
+  commercial_frames: commercialFrames,
+  commercial_render: commercialRender,
+  audio_providers: audioProviders,
+  music_generate: (a) => generar(a, 'musica'),
+  sound_generate: (a) => generar(a, 'efecto'),
   editor_open: editorOpen,
 };
 

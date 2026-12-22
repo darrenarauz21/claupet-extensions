@@ -47,8 +47,12 @@ function idNuevo(items, id, base) {
 // --- Pista de video -------------------------------------------------------------
 
 // cambios: entrada, salida (null = hasta el final), ajuste, transicion, pausa_final.
+// Un clip de plantilla solo acepta transicion y pausa_final (ver actualizarPlantilla).
 export function actualizarClip(ed, id, cambios) {
   const c = ed.clips[buscarClip(ed, id)];
+  if (c.plantilla && ['entrada', 'salida', 'ajuste'].some((k) => cambios[k] !== undefined)) {
+    throw new Error(`"${id}" es una plantilla: no tiene toma que recortar. Cambia su duración.`);
+  }
   for (const k of ['entrada', 'salida', 'ajuste', 'transicion', 'pausa_final']) {
     if (cambios[k] !== undefined) c[k] = cambios[k];
   }
@@ -64,6 +68,7 @@ export function actualizarClip(ed, id, cambios) {
 export function partirClip(ed, id, en, { local, nuevoId, voces: cruzan = [] } = {}) {
   const i = buscarClip(ed, id);
   const c = ed.clips[i];
+  if (c.plantilla) throw new Error(`"${id}" es una plantilla: no se parte. Cambia su duración o agrega otra plantilla.`);
   const entrada = c.entrada || 0;
   if (!(en > entrada) || (c.salida != null && !(en < c.salida))) {
     throw new Error(`El corte (${en} s) tiene que quedar dentro del clip: entre ${entrada} y ${c.salida ?? 'el final de la toma'} s de la toma.`);
@@ -109,6 +114,60 @@ export function agregarClip(ed, escenas, escena, { id, indice, conVoz = false } 
     voces.push({ id: idLibre(voces, c.id), escena, clip: c.id, en: PAUSA_INICIO });
   }
   return c.id;
+}
+
+// --- Clips de plantilla (motion/) ------------------------------------------------
+
+// Textos sin los vacíos: un campo vacío vuelve a su valor por defecto.
+function textosSinVacios(textos) {
+  if (!textos || typeof textos !== 'object' || Array.isArray(textos)) throw new Error('Los textos son un objeto { campo: texto }.');
+  const t = {};
+  for (const [k, v] of Object.entries(textos)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v !== 'string') throw new Error(`El texto "${k}" tiene que ser texto.`);
+    if (v.trim()) t[k] = v;
+  }
+  return t;
+}
+
+// Agrega un clip de plantilla a la pista de video.
+// plantillas: ids de las plantillas que existen. Devuelve el id del clip.
+export function agregarPlantilla(ed, plantillas, plantilla, { id, indice, duracion, textos } = {}) {
+  if (!plantillas.includes(plantilla)) throw new Error(`"${plantilla}" no es una plantilla. Las plantillas son: ${plantillas.join(', ')}`);
+  const c = { id: idNuevo(ed.clips, id, plantilla), plantilla };
+  if (duracion !== undefined && duracion !== null) c.duracion = redondear(duracion);
+  if (textos !== undefined && textos !== null) c.textos = textosSinVacios(textos);
+  ed.clips.splice(indice === undefined || indice === null ? ed.clips.length : Math.max(0, Math.min(indice, ed.clips.length)), 0, c);
+  return c.id;
+}
+
+// cambios: plantilla, duracion, textos (se mezclan con los que tiene; un
+// texto vacío o null lo borra). `campos` (opcional): los campos de la
+// plantilla que queda; los textos que no son suyos se descartan, así cambiar
+// de plantilla no deja textos sueltos.
+export function actualizarPlantilla(ed, id, cambios, { plantillas, campos } = {}) {
+  const c = ed.clips[buscarClip(ed, id)];
+  if (!c.plantilla) throw new Error(`"${id}" es un clip de una toma, no una plantilla.`);
+  if (cambios.plantilla !== undefined) {
+    if (plantillas && !plantillas.includes(cambios.plantilla)) throw new Error(`"${cambios.plantilla}" no es una plantilla. Las plantillas son: ${plantillas.join(', ')}`);
+    c.plantilla = cambios.plantilla;
+  }
+  if (cambios.duracion !== undefined) {
+    if (cambios.duracion === null) delete c.duracion;
+    else c.duracion = redondear(cambios.duracion);
+  }
+  if (cambios.textos !== undefined) {
+    const actuales = { ...(c.textos || {}) };
+    for (const [k, v] of Object.entries(cambios.textos || {})) {
+      if (v === null || (typeof v === 'string' && !v.trim())) delete actuales[k];
+      else actuales[k] = v;
+    }
+    c.textos = textosSinVacios(actuales);
+  }
+  if (campos && c.textos) {
+    for (const k of Object.keys(c.textos)) if (!campos.includes(k)) delete c.textos[k];
+  }
+  if (c.textos && !Object.keys(c.textos).length) delete c.textos;
 }
 
 // Copia un clip (y sus voces vinculadas) justo después del original.

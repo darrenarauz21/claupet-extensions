@@ -11,11 +11,16 @@
 // Si no existe, la edición es la de siempre: cada escena con su voz, en orden.
 // La persona (desde el editor) y el agente (desde el MCP) cambian el mismo archivo.
 //
+// Un clip también puede ser una plantilla de motion (motion/): en vez de
+// "escena" lleva "plantilla", "duracion" y "textos", y se dibuja con la marca
+// del proyecto (marca.json).
+//
 // La versión 1 juntaba la toma y la voz en cada clip; se convierte sola al leerla.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { IDS_PLANTILLAS, erroresDuracion, erroresTextos, plantillaPorId } from '../../motion/catalogo.js';
 import { leerGuion } from './guion.mjs';
 import { exigirNoEnlace, tomarCandado } from './seguro.mjs';
 
@@ -78,6 +83,27 @@ function validarTramo(c, donde, errores) {
   }
 }
 
+// Un clip de plantilla no tiene toma: ni escena, ni entrada, ni salida, ni ajuste.
+function validarPlantilla(c, donde, errores) {
+  if (typeof c.plantilla !== 'string' || !plantillaPorId(c.plantilla)) {
+    errores.push(`${donde}.plantilla "${c.plantilla}" no existe (hay: ${IDS_PLANTILLAS.join(', ')})`);
+    return;
+  }
+  for (const k of ['escena', 'entrada', 'salida', 'ajuste']) {
+    if (c[k] !== undefined) errores.push(`${donde}.${k} no va en un clip de plantilla: su largo se cambia con "duracion"`);
+  }
+  if (c.duracion !== undefined) errores.push(...erroresDuracion(c.plantilla, c.duracion, `${donde}.duracion`));
+  errores.push(...erroresTextos(c.plantilla, c.textos, `${donde}.textos`));
+}
+
+// Textos de un clip de plantilla sin los vacíos, en el orden de sus campos.
+function textosLimpios(c) {
+  const campos = plantillaPorId(c.plantilla).campos.map((x) => x.clave);
+  const t = {};
+  for (const k of campos) if (typeof c.textos?.[k] === 'string' && c.textos[k].trim()) t[k] = c.textos[k].trim();
+  return t;
+}
+
 function validarSubtitulos(lista, donde, errores) {
   if (lista === undefined || lista === null) return;
   if (!Array.isArray(lista)) { errores.push(`${donde} debe ser una lista de { "ini", "fin", "texto" }`); return; }
@@ -113,9 +139,13 @@ export function normalizarEdicion(entrada, guion) {
     if (typeof c.id !== 'string' || !ID_VALIDO.test(c.id)) errores.push(`${donde}.id debe ser texto simple (letras, números, - y _)`);
     else if (idsClips.has(c.id)) errores.push(`${donde}.id "${c.id}" está repetido`);
     else idsClips.add(c.id);
-    if (typeof c.escena !== 'string' || !escenas.has(c.escena)) errores.push(`${donde}.escena "${c.escena}" no es una escena del guion`);
-    validarTramo(c, donde, errores);
-    if (c.ajuste !== undefined && typeof c.ajuste !== 'boolean') errores.push(`${donde}.ajuste debe ser true o false`);
+    if (c.plantilla !== undefined) {
+      validarPlantilla(c, donde, errores);
+    } else {
+      if (typeof c.escena !== 'string' || !escenas.has(c.escena)) errores.push(`${donde}.escena "${c.escena}" no es una escena del guion`);
+      validarTramo(c, donde, errores);
+      if (c.ajuste !== undefined && typeof c.ajuste !== 'boolean') errores.push(`${donde}.ajuste debe ser true o false`);
+    }
     if (c.transicion !== undefined && !TRANSICIONES.includes(c.transicion)) errores.push(`${donde}.transicion debe ser ${TRANSICIONES.map((t) => `"${t}"`).join(' o ')}`);
     if (c.pausa_final !== undefined && (!esNumero(c.pausa_final) || c.pausa_final < 0 || c.pausa_final > MAX_PAUSA)) errores.push(`${donde}.pausa_final debe estar entre 0 y ${MAX_PAUSA} s`);
   }
@@ -137,15 +167,28 @@ export function normalizarEdicion(entrada, guion) {
   }
   if (errores.length) throw new Error('edicion.json tiene errores:\n  - ' + errores.join('\n  - '));
 
-  const clips = ed.clips.map((c) => ({
-    id: c.id,
-    escena: c.escena,
-    entrada: c.entrada || 0,
-    salida: c.salida ?? null,
-    ajuste: c.ajuste !== false,
-    transicion: c.transicion || 'fundido',
-    pausa_final: c.pausa_final ?? PAUSA_FINAL,
-  }));
+  const clips = ed.clips.map((c) => (c.plantilla !== undefined
+    ? {
+      id: c.id,
+      escena: null,
+      plantilla: c.plantilla,
+      duracion: c.duracion ?? plantillaPorId(c.plantilla).duracion.base,
+      textos: textosLimpios(c),
+      entrada: 0,
+      salida: null,
+      ajuste: false,
+      transicion: c.transicion || 'fundido',
+      pausa_final: c.pausa_final ?? PAUSA_FINAL,
+    }
+    : {
+      id: c.id,
+      escena: c.escena,
+      entrada: c.entrada || 0,
+      salida: c.salida ?? null,
+      ajuste: c.ajuste !== false,
+      transicion: c.transicion || 'fundido',
+      pausa_final: c.pausa_final ?? PAUSA_FINAL,
+    }));
   const voces = (ed.voces || []).map((v) => {
     const vinculada = v.clip !== undefined && v.clip !== null;
     return {
@@ -169,7 +212,7 @@ export function normalizarEdicion(entrada, guion) {
 
 // Escenas del guion que no aparecen ni en el video ni en la voz.
 export function escenasSinUsar(edicion, guion) {
-  const usadas = new Set([...edicion.clips.map((c) => c.escena), ...edicion.voces.map((v) => v.escena)]);
+  const usadas = new Set([...edicion.clips.filter((c) => c.escena).map((c) => c.escena), ...edicion.voces.map((v) => v.escena)]);
   return guion.escenas.map((e) => e.id).filter((id) => !usadas.has(id));
 }
 
@@ -191,6 +234,13 @@ export function leerEdicion(proyecto, { usarArchivo = true } = {}) {
 // así el archivo se lee y se compara a mano.
 export function compactar(edicion) {
   const clips = edicion.clips.map((c) => {
+    if (c.plantilla) {
+      const o = { id: c.id, plantilla: c.plantilla, duracion: c.duracion };
+      if (Object.keys(c.textos).length) o.textos = c.textos;
+      if (c.transicion !== 'fundido') o.transicion = c.transicion;
+      if (c.pausa_final !== PAUSA_FINAL) o.pausa_final = c.pausa_final;
+      return o;
+    }
     const o = { id: c.id, escena: c.escena };
     if (c.entrada) o.entrada = c.entrada;
     if (c.salida !== null) o.salida = c.salida;

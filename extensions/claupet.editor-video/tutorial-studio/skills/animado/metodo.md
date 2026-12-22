@@ -173,6 +173,81 @@ tl.fromTo(card, {opacity:0, y:44, scale:0.86},
 La voz explica qué hace; la terminal muestra la sintaxis. Nunca dictar
 "guión guión no build".
 
+### Formatos de motion de producto (opcionales)
+
+Cinco formatos más, para abrir, separar partes, destacar una pregunta y cerrar.
+Son el mismo lenguaje que las plantillas del editor (`motion/plantillas/`): si
+la pieza no necesita narración paso a paso, un film de la skill `film` sale
+más rápido. Los colores salen de la marca del proyecto (variables CSS
+`--c1`…`--c5`, `--oscuro`, `--claro`); los ejemplos usan la paleta neutra.
+Todo se ancla a la voz con `ancla()` y lleva `immediateRender:false`.
+
+| | Formato | Cuándo | Fondo |
+|---|---|---|---|
+| **I** | Barra con halo que escribe | Abrir con la pregunta del video | oscuro |
+| **J** | Rejilla en onda que se recoge | Presentar todo lo que hace algo | claro |
+| **K** | Cortina de bandas | Cambiar de parte | claro |
+| **L** | Burbuja con onda de voz sobre aurora | Una pregunta o una cita | oscuro |
+| **M** | Cortes de marca que se aceleran | Cerrar con el logo | claro |
+
+**I. Barra con halo.** El borde es un degradado cónico que gira; el resplandor
+es el mismo degradado desenfocado detrás.
+
+```css
+@property --ang { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+.barra { position: absolute; left: 50%; top: 50%; width: 1040px; height: 124px;
+  margin: -62px 0 0 -520px; border-radius: 62px; background: #15151d; --ang: 0deg; }
+.barra::before, .barra::after { content: ""; position: absolute; inset: -3px; border-radius: 65px;
+  background: conic-gradient(from var(--ang), var(--c1), var(--c2), var(--c3), var(--c4), var(--c1)); }
+.barra::before { padding: 3px; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude; }
+.barra::after { z-index: -1; filter: blur(30px); opacity: 0.7; }
+```
+```js
+tl.to("#e1-barra", { "--ang": "360deg", duration: DUR, ease: "none" }, 0);   // gira toda la escena: nunca quieta
+tl.fromTo("#e1-barra", { scaleX: 0.08 }, { scaleX: 1, duration: 0.9, ease: "elastic.out(1, 0.55)", immediateRender: false }, ancla("pregunta") - 0.08);
+tl.fromTo("#e1-barra .letra", { opacity: 0 }, { opacity: 1, duration: 0.01, stagger: 0.045, immediateRender: false }, ancla("pregunta") + 0.3);
+```
+
+**J. Rejilla en onda.** Las fichas se generan al escribir la escena (HTML
+estático); la onda sale del centro con `stagger.from: "center"`.
+
+```js
+const onda = { each: 0.012, from: "center", grid: "auto" };
+tl.fromTo(".e2-ficha", { scale: 0 }, { scale: 1, duration: 0.6, ease: "back.out(2)", stagger: onda, immediateRender: false }, ancla("todo"));
+tl.to(".e2-ficha", { scale: 1.15, duration: 0.22, yoyo: true, repeat: 1, stagger: { ...onda, each: 0.008 } }, ancla("todo") + 1.4);
+tl.to(".e2-ficha", { scale: 0, duration: 0.35, stagger: { each: 0.006, from: "edges", grid: "auto" } }, ancla("un solo lugar") - 0.3);
+tl.fromTo("#e2-tarjeta", { scale: 0.12, borderRadius: "50%" }, { scale: 1, borderRadius: "72px", duration: 0.8, ease: "elastic.out(1, 0.6)", immediateRender: false }, ancla("un solo lugar") - 0.05);
+```
+
+**K. Cortina.** Las bandas viven en un contenedor rotado y estático (regla de
+las diagonales); se anima cada banda.
+
+```js
+tl.fromTo(".e3-banda", { scaleY: 0, transformOrigin: "50% 0%" }, { scaleY: 1, duration: 0.55, ease: "expo.out", stagger: 0.04, immediateRender: false }, ancla("segunda parte") - 0.6);
+tl.to(".e3-banda", { scaleY: 0, transformOrigin: "50% 100%", duration: 0.6, ease: "expo.inOut", stagger: 0.045 }, ancla("segunda parte") + 0.05);
+```
+
+**L. Aurora y burbuja.** La aurora son 3 o 4 cintas anchas con
+`filter: blur(60px)` y `mix-blend-mode: screen` que se desplazan con
+`backgroundPosition` en yoyo, como el halo ambiente. La burbuja entra con
+`elastic.out`; las barras de la onda se animan con `scaleY` en `yoyo`
+(`repeat` calculado para que duren lo que la frase, nunca `-1`).
+
+**M. Cortes acelerados.** Cada corte dura un 74 % del anterior y la forma del
+centro crece en una sola curva por encima de todos.
+
+```js
+let t = ancla("empieza hoy") - 0.1, d = 0.42;
+CORTES.forEach((id, i) => { tl.set(id, { autoAlpha: 1 }, t); if (i) tl.set(CORTES[i - 1], { autoAlpha: 0 }, t); t += d; d *= 0.74; });
+tl.fromTo("#e5-forma", { scale: 0.4 }, { scale: 1, duration: t - ancla("empieza hoy"), ease: "sine.inOut", immediateRender: false }, ancla("empieza hoy") - 0.1);
+tl.fromTo("#e5-logo", { scale: 0 }, { scale: 1, duration: 0.9, ease: "elastic.out(1, 0.5)", immediateRender: false }, t);
+```
+
+- El logo de la marca va tal cual (sección Logos); nunca el de otra empresa.
+- Estos formatos no reemplazan al halo ambiente: la barra de **I** gira sola,
+  pero **J**, **K** y **M** lo necesitan igual en su tramo de espera.
+
 ---
 
 ## 4. El halo ambiente — obligatorio en cada escena

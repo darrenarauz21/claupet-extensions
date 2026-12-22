@@ -9,11 +9,15 @@
 // video se turnan entre clips (así hay fundido); cada toma corre a la velocidad
 // que manda el ajuste de pausas en cada tramo, y cada voz suena en su segundo.
 // Un reloj maestro manda y corrige a los elementos cuando se desvían.
+//
+// Los clips de plantilla (motion/) no tienen toma: se dibujan en vivo en un
+// lienzo encima del escenario, con el mismo motor que exporta (plantillas.js).
 
 import {
-  actualizarClip, actualizarVoz, agregarClip, agregarVoz, duplicarClip, fijarReemplazos,
+  actualizarClip, actualizarPlantilla, actualizarVoz, agregarClip, agregarPlantilla, agregarVoz, duplicarClip, fijarReemplazos,
   moverClip, partirClip, partirVoz, quitarClip, quitarVoz,
 } from './operaciones.mjs';
+import * as motion from './plantillas.js';
 
 const ESPERA_GUARDADO = 350;
 const FPS = 30;
@@ -21,7 +25,7 @@ const MAX_HISTORIAL = 120;
 const IMAN_PX = 8;
 const ORIGEN = 10; // px antes del segundo 0, para que la cabeza de la aguja se vea entera
 const COLORES = ['#2f9e44', '#f59f00', '#4dabf7', '#b197fc', '#ff8787', '#20c997', '#ffd43b', '#e599f7'];
-const CAMPOS_CLIP = ['id', 'escena', 'entrada', 'salida', 'ajuste', 'transicion', 'pausa_final'];
+const CAMPOS_CLIP = ['id', 'escena', 'plantilla', 'duracion', 'textos', 'entrada', 'salida', 'ajuste', 'transicion', 'pausa_final'];
 const CAMPOS_VOZ = ['id', 'escena', 'entrada', 'salida', 'clip', 'en', 'subtitulos'];
 
 const E = {
@@ -125,6 +129,10 @@ function colorEscena(id) {
   const i = E.vista ? E.vista.escenas.findIndex((e) => e.id === id) : 0;
   return COLORES[(i < 0 ? 0 : i) % COLORES.length];
 }
+// Los clips de plantilla llevan el color principal de la marca.
+const colorClip = (c) => (c.plantilla ? (E.vista?.marca?.colores?.[0] || COLORES[0]) : colorEscena(c.escena));
+const idsPlantillas = () => (E.vista?.plantillas || []).map((p) => p.id);
+const plantillaDe = (id) => E.vista?.plantillas.find((p) => p.id === id) || null;
 const escenaDe = (id) => E.vista?.escenas.find((e) => e.id === id) || null;
 const clipVista = (id) => E.vista?.clips.find((c) => c.id === id) || null;
 const vozVista = (id) => E.vista?.voces.find((v) => v.id === id) || null;
@@ -161,6 +169,7 @@ function aplicarVista(vista, { registrar = false } = {}) {
   if (E.sel && !(E.sel.tipo === 'clip' ? clipLocal(E.sel.id) : vozLocal(E.sel.id))) E.sel = null;
   if (registrar) registrarHistorial();
   E.t = Math.min(E.t, vista.total_s || 0);
+  motion.sincronizarMarca(vista.marca, () => { pintarLinea(); motor.refrescar(); });
   pintar();
   motor.refrescar();
 }
@@ -281,6 +290,8 @@ function escuchar() {
       pintarDetalles();
     } else if (d.tipo === 'edicion' || d.tipo === 'render') {
       await refrescarSinPisar(d.tipo === 'edicion');
+    } else if (d.tipo === 'marca') {
+      await refrescarSinPisar(false);
     }
   });
 }
@@ -292,6 +303,14 @@ function disposicion() {
   let t = 0;
   const clips = E.edicion.clips.map((c) => {
     const cv = clipVista(c.id);
+    if (c.plantilla) {
+      // Su largo es su duración, o el que le dio el servidor si una voz lo alarga.
+      const propia = c.duracion ?? motion.duracionBase(c.plantilla);
+      const dur = cv && cv.duracion === propia && cv.plantilla === c.plantilla ? cv.fin_en_video - cv.inicio_en_video : propia;
+      const f = { c, inicio: t, fin: t + dur, dur, vista: cv };
+      t += dur;
+      return f;
+    }
     const toma = escenaDe(c.escena)?.toma_s || 1;
     let dur = cv ? cv.fin_en_video - cv.inicio_en_video : ((c.salida ?? toma) - (c.entrada || 0));
     // Un recorte recién hecho se ve al instante; el ajuste fino llega con el servidor.
@@ -318,6 +337,7 @@ function disposicion() {
 
 const motor = (() => {
   const capas = [$('video-a'), $('video-b')];
+  const lienzoPlantilla = $('lienzo-plantilla');
   const asignado = [null, null];
   const audios = new Map();
 
@@ -366,6 +386,31 @@ const motor = (() => {
     return clips.length - 1;
   }
 
+  // Bajo una plantilla la ventana sostiene un cuadro de la escena vecina, como
+  // en el video exportado: el primero de la que sigue o el último de la anterior.
+  function vecinaConToma(clips, i) {
+    const sig = clips[i + 1] && !clips[i + 1].plantilla ? clips[i + 1] : null;
+    if (sig) return { id: sig.id, escena: sig.escena, cuadro: sig.toma.entrada };
+    const ant = clips[i - 1] && !clips[i - 1].plantilla ? clips[i - 1] : null;
+    if (ant) return { id: ant.id, escena: ant.escena, cuadro: ant.toma.entrada + Math.max(0, ant.toma.duracion - 0.04) };
+    return null;
+  }
+
+  // La plantilla del momento, a pantalla completa encima del escenario.
+  function mostrarPlantilla(clips, i, u, funde, fundido) {
+    const f = clips[i];
+    const largo = (x) => x.fin_en_video - x.inicio_en_video;
+    let alfa = 0;
+    if (f.plantilla) {
+      if (motion.dibujar(lienzoPlantilla, f, largo(f), u)) alfa = funde ? acotar(u / fundido, 0, 1) : 1;
+    } else if (funde && clips[i - 1].plantilla) {
+      const p = clips[i - 1];
+      if (motion.dibujar(lienzoPlantilla, p, largo(p), largo(p))) alfa = 1 - acotar(u / fundido, 0, 1);
+    }
+    lienzoPlantilla.hidden = alfa <= 0 || E.modo !== 'montaje';
+    lienzoPlantilla.style.setProperty('opacity', String(alfa));
+  }
+
   function mostrar(t) {
     const v = E.vista;
     if (!v || !v.clips.length) return;
@@ -375,23 +420,32 @@ const motor = (() => {
     const f = clips[i];
     const capa = i % 2;
     const otra = 1 - capa;
-    preparar(capa, f);
     const u = t - f.inicio_en_video;
-    const { T, rate, quieto } = tomaLocal(f, u);
-    sincronizar(capas[capa], T, rate, quieto, vivo);
+    const fundido = v.escenario.fundido_s || 0.4;
+    const funde = i > 0 && f.transicion === 'fundido' && u < fundido && v.escenario.activo;
+    mostrarPlantilla(clips, i, u, funde, fundido);
+
+    const g = f.plantilla ? vecinaConToma(clips, i) : f;
+    if (g) {
+      preparar(capa, g);
+      if (f.plantilla) sincronizar(capas[capa], g.cuadro, 1, true, false);
+      else {
+        const { T, rate, quieto } = tomaLocal(f, u);
+        sincronizar(capas[capa], T, rate, quieto, vivo);
+      }
+    }
     capas[capa].style.setProperty('z-index', '2');
     capas[otra].style.setProperty('z-index', '1');
-    const fundido = v.escenario.fundido_s || 0.4;
-    if (i > 0 && f.transicion === 'fundido' && u < fundido && v.escenario.activo) {
+    if (!f.plantilla && funde && !clips[i - 1].plantilla) {
       const p = clips[i - 1];
       preparar(otra, p);
       sincronizar(capas[otra], p.toma.entrada + Math.max(0, p.toma.duracion - 0.04), 1, true, false);
       capas[otra].style.setProperty('opacity', '1');
       capas[capa].style.setProperty('opacity', String(acotar(u / fundido, 0, 1)));
     } else {
-      capas[capa].style.setProperty('opacity', '1');
+      capas[capa].style.setProperty('opacity', g ? '1' : '0');
       const sig = clips[i + 1];
-      if (sig) {
+      if (sig && !sig.plantilla) {
         preparar(otra, sig);
         const ts = tomaLocal(sig, 0);
         sincronizar(capas[otra], ts.T, 1, true, false);
@@ -533,6 +587,38 @@ function pintarTransporte() {
 
 function pintarEscenas() {
   for (const id of ['lista-escenas', 'lista-escenas-panel']) pintarListaEscenas($(id));
+  for (const id of ['lista-plantillas', 'lista-plantillas-panel']) pintarListaPlantillas($(id));
+}
+
+// Plantillas de motion: se arrastran a la pista de video o se agregan al final.
+function pintarListaPlantillas(lista) {
+  lista.replaceChildren();
+  const color = E.vista.marca?.colores?.[0] || COLORES[0];
+  for (const p of E.vista.plantillas || []) {
+    lista.append(el('li', {
+      class: 'escena plantilla', draggable: 'true', title: p.descripcion,
+      ondragstart: (ev) => { ev.dataTransfer.setData('text/plantilla', p.id); ev.dataTransfer.effectAllowed = 'copy'; },
+    },
+    el('span', { class: 'punto', style: { background: color } }),
+    el('span', { class: 'datos' },
+      el('span', { class: 'id', text: p.nombre }),
+      el('span', { class: 'medidas', text: `${p.duracion.toFixed(1)} s · ${p.campos.map((c) => c.etiqueta.toLowerCase()).slice(0, 2).join(', ')}` })),
+    el('span', { class: 'acciones' },
+      el('button', {
+        class: 'icono-boton', type: 'button', title: 'Agregar al final del video', 'aria-label': `Agregar la plantilla ${p.nombre} al video`,
+        onclick: () => agregarPlantillaEn(p.id, E.edicion.clips.length),
+      }, icono('mas')))));
+  }
+}
+
+// Agrega una plantilla con textos de ejemplo que la persona cambia después.
+function agregarPlantillaEn(id, indice) {
+  const p = plantillaDe(id);
+  if (!p) return;
+  const textos = {};
+  for (const c of p.campos) if (c.obligatorio) textos[c.clave] = c.clave === 'titulo' ? (E.vista.titulo || 'Título').slice(0, c.max) : c.etiqueta.slice(0, c.max);
+  cambiar((ed) => { E.sel = { tipo: 'clip', id: agregarPlantilla(ed, idsPlantillas(), id, { indice, textos }) }; });
+  ponerPestana('detalles');
 }
 
 function horaDeEscena(id) {
@@ -615,6 +701,7 @@ function detallesProyecto() {
       el('div', { class: 'titulo-item' }, el('div', {}, el('h3', { text: v.titulo || 'Montaje' }), el('div', { class: 'sub num', text: `${reloj(v.total_s)} · ${E.edicion.clips.length} clips · ${E.edicion.voces.length} voces` })))),
     v.avisos.length ? seccion('Avisos', ...v.avisos.map(avisoFila)) : null,
     seccionComoSuena(null),
+    seccionMarca(),
     seccion('Video exportado',
       r.existe
         ? el('p', { class: 'vacio' }, r.al_dia ? 'Al día con el montaje. ' : 'Hay cambios después de esta exportación: vuelva a exportar para incluirlos. ',
@@ -633,6 +720,7 @@ function detallesProyecto() {
 }
 
 function detallesClip(c) {
+  if (c.plantilla) return detallesPlantilla(c);
   const cv = clipVista(c.id);
   const esc = escenaDe(c.escena);
   const indice = E.edicion.clips.indexOf(c);
@@ -669,6 +757,76 @@ function detallesClip(c) {
         el('button', { class: 'boton', type: 'button', disabled: E.edicion.clips.length === 1, onclick: () => cambiar((ed) => { quitarClip(ed, c.id); E.sel = null; }) }, icono('basura'), 'Quitar'),
         vinculadas.length ? el('button', { class: 'boton', type: 'button', disabled: E.edicion.clips.length === 1, onclick: () => cambiar((ed) => { quitarClip(ed, c.id, { dejarVoces: true, inicios: iniciosVista() }); E.sel = null; }) }, 'Quitar y dejar sus voces') : null)),
   ];
+}
+
+function detallesPlantilla(c) {
+  const cv = clipVista(c.id);
+  const p = plantillaDe(c.plantilla);
+  const indice = E.edicion.clips.indexOf(c);
+  const vinculadas = E.edicion.voces.filter((x) => x.clip === c.id);
+  const cambio = (cambios) => cambiar((ed) => actualizarPlantilla(ed, c.id, cambios, { plantillas: idsPlantillas(), campos: motion.camposDe(cambios.plantilla ?? c.plantilla) }));
+  const duracion = c.duracion ?? motion.duracionBase(c.plantilla);
+  const alargada = cv && cv.fin_en_video - cv.inicio_en_video > duracion + 0.01;
+  return [
+    seccion(null,
+      el('div', { class: 'titulo-item' },
+        el('span', { class: 'chip', style: { background: colorClip(c) } }),
+        el('div', {}, el('h3', { text: c.id }), el('div', { class: 'sub num', text: `Plantilla · ${p ? p.nombre : c.plantilla}${cv ? ` · ${reloj(cv.inicio_en_video)} a ${reloj(cv.fin_en_video)}` : ''}` }))),
+      p ? el('p', { class: 'ayuda', text: p.descripcion }) : null,
+      alargada ? avisoFila(`Su voz vinculada la alarga a ${(cv.fin_en_video - cv.inicio_en_video).toFixed(1)} s; el final sigue en movimiento.`) : null),
+    seccion('Plantilla',
+      fila('Tipo', el('select', {
+        'aria-label': 'Plantilla',
+        onchange: (e) => cambio({ plantilla: e.target.value, duracion: null }),
+      }, (E.vista.plantillas || []).map((x) => el('option', { value: x.id, selected: x.id === c.plantilla, text: x.nombre })))),
+      fila('Duración', campoNumero(duracion, (v) => cambio({ duracion: v == null ? null : acotar(v, motion.duracionMinima(c.plantilla), motion.DURACION_MAXIMA) }),
+        { min: String(motion.duracionMinima(c.plantilla)), max: String(motion.DURACION_MAXIMA), step: '0.1' }), el('span', { class: 'sufijo', text: 's' })),
+      el('p', { class: 'ayuda', text: 'También puede arrastrar su borde derecho en la línea de tiempo.' })),
+    p ? seccion('Textos', ...p.campos.map((campo) => fila(campo.etiqueta + (campo.obligatorio ? ' *' : ''),
+      el('input', {
+        value: c.textos?.[campo.clave] ?? '', maxlength: String(campo.max), placeholder: campo.por_defecto || '',
+        'aria-label': campo.etiqueta, class: 'campo-texto',
+        onchange: (e) => cambio({ textos: { [campo.clave]: e.target.value.replace(/[\u0000-\u001f\u007f]/g, ' ') } }),
+      })))) : null,
+    seccion('Montaje',
+      fila('Entra con', segmentado([['fundido', 'Fundido'], ['corte', 'Corte']], c.transicion || 'fundido', (v) => cambiar((ed) => actualizarClip(ed, c.id, { transicion: v })), indice === 0)),
+      vinculadas.length
+        ? el('div', { class: 'ligas' }, vinculadas.map((x) => el('button', { class: 'liga', type: 'button', onclick: () => elegir({ tipo: 'voz', id: x.id }) },
+          icono('voz'), el('span', { text: x.id }), el('span', { class: 'num', text: `+${(x.en ?? 0.4).toFixed(2)} s` }))))
+        : el('p', { class: 'ayuda', text: 'Puede poner una voz encima: arrastre una escena a la pista de voz.' })),
+    seccion('Acciones',
+      el('div', { class: 'botones' },
+        el('button', { class: 'boton', type: 'button', onclick: () => cambiar((ed) => { E.sel = { tipo: 'clip', id: duplicarClip(ed, c.id) }; }) }, 'Duplicar'),
+        el('button', { class: 'boton', type: 'button', disabled: E.edicion.clips.length === 1, onclick: () => cambiar((ed) => { quitarClip(ed, c.id); E.sel = null; }) }, icono('basura'), 'Quitar'))),
+  ];
+}
+
+// La marca del proyecto (marca.json): con ella se dibujan las plantillas.
+function seccionMarca() {
+  const m = E.vista.marca;
+  if (!m) return null;
+  const guardarMarca = async (cambios) => {
+    const { codigo, datos } = await pedir('/api/marca', { method: 'POST', body: { cambios } });
+    if (codigo !== 200) { aviso(datos.error || `No se pudo guardar la marca (error ${codigo}).`, 'error'); pintarDetalles(); return; }
+    aplicarVista(datos.vista);
+  };
+  const colores = [...m.colores];
+  return seccion('Marca de las plantillas',
+    m.errores.length ? m.errores.map(avisoFila) : null,
+    fila('Nombre', el('input', { class: 'campo-texto', value: m.nombre || '', maxlength: '40', 'aria-label': 'Nombre de la marca', onchange: (e) => guardarMarca({ nombre: e.target.value.trim() || null }) })),
+    fila('Colores',
+      ...colores.map((c, i) => el('input', {
+        type: 'color', value: c.toLowerCase(), class: 'muestra', 'aria-label': `Color ${i + 1}`, title: i === 0 ? 'Principal' : `Color ${i + 1}`,
+        onchange: (e) => guardarMarca({ colores: colores.map((x, j) => (j === i ? e.target.value.toUpperCase() : x)) }),
+      })),
+      colores.length < 8 ? el('button', { class: 'icono-boton chico', type: 'button', title: 'Agregar un color', 'aria-label': 'Agregar un color', onclick: () => guardarMarca({ colores: [...colores, colores[colores.length - 1]] }) }, icono('mas')) : null,
+      colores.length > 2 ? el('button', { class: 'icono-boton chico', type: 'button', title: 'Quitar el último color', 'aria-label': 'Quitar el último color', onclick: () => guardarMarca({ colores: colores.slice(0, -1) }) }, icono('menos')) : null),
+    fila('Fondos',
+      el('input', { type: 'color', value: m.oscuro.toLowerCase(), class: 'muestra', 'aria-label': 'Fondo oscuro', title: 'Fondo oscuro', onchange: (e) => guardarMarca({ oscuro: e.target.value.toUpperCase() }) }),
+      el('input', { type: 'color', value: m.claro.toLowerCase(), class: 'muestra', 'aria-label': 'Fondo claro', title: 'Fondo claro', onchange: (e) => guardarMarca({ claro: e.target.value.toUpperCase() }) })),
+    fila('Logo', el('input', { class: 'campo-texto', value: m.logo || '', placeholder: 'marca/logo.svg', 'aria-label': 'Logo, ruta dentro del proyecto', onchange: (e) => guardarMarca({ logo: e.target.value.trim() || null }) })),
+    fila('Fuente', el('input', { class: 'campo-texto', value: m.fuente || '', placeholder: 'marca/fuente.woff2', 'aria-label': 'Fuente, ruta dentro del proyecto', onchange: (e) => guardarMarca({ fuente: e.target.value.trim() || null }) })),
+    el('p', { class: 'ayuda', text: 'El logo (SVG, PNG, JPG o WebP) y la fuente (TTF, OTF, WOFF o WOFF2) van dentro de la carpeta del proyecto. Use una fuente con licencia para video.' }));
 }
 
 function detallesVoz(x) {
@@ -901,20 +1059,21 @@ function pintarLinea() {
   pv.replaceChildren();
   d.clips.forEach((f, i) => {
     const c = f.c;
-    const color = colorEscena(c.escena);
+    const color = colorClip(c);
     const elegido = E.sel?.tipo === 'clip' && E.sel.id === c.id;
     const b = el('div', {
-      class: `bloque bloque-clip${elegido ? ' elegido' : ''}`, tabindex: '0', role: 'button', 'aria-pressed': String(elegido),
-      'aria-label': `Clip ${c.id}, ${f.dur.toFixed(1)} segundos`,
+      class: `bloque bloque-clip${c.plantilla ? ' bloque-plantilla' : ''}${elegido ? ' elegido' : ''}`, tabindex: '0', role: 'button', 'aria-pressed': String(elegido),
+      'aria-label': `${c.plantilla ? 'Plantilla' : 'Clip'} ${c.id}, ${f.dur.toFixed(1)} segundos`,
       style: { left: `${f.inicio * pps}px`, width: `${Math.max(4, f.dur * pps - 1)}px`, background: `color-mix(in srgb, ${color} 30%, #101a30)`, 'border-color': `color-mix(in srgb, ${color} 75%, transparent)` },
     });
     b.dataset.id = c.id;
-    const tira = el('div', { class: 'tira' });
-    pintarTira(tira, c, f);
+    const tira = c.plantilla ? el('canvas', { class: 'tira' }) : el('div', { class: 'tira' });
+    if (c.plantilla) requestAnimationFrame(() => motion.miniaturas(tira, c, f.dur, 60));
+    else pintarTira(tira, c, f);
     b.append(tira,
       el('span', { class: 'rotulo-bloque', title: `${c.id}: sale en ${reloj(f.inicio)}, dura ${f.dur.toFixed(2)} s` }, el('span', { text: c.id }), el('span', { class: 'num', text: reloj(f.inicio) }),
         f.vista && f.vista.congelado_s >= 1 ? el('span', { class: 'congela num', text: `congela ${f.vista.congelado_s.toFixed(1)} s` }) : null),
-      el('span', { class: 'asa izq', 'data-asa': 'izq' }), el('span', { class: 'asa der', 'data-asa': 'der' }));
+      c.plantilla ? null : el('span', { class: 'asa izq', 'data-asa': 'izq' }), el('span', { class: 'asa der', 'data-asa': 'der' }));
     arrastrable(b, { tipo: 'clip', id: c.id, f, d });
     pv.append(b);
     if (i > 0) {
@@ -1099,6 +1258,13 @@ function arrastrable(b, info) {
         const origen = info.d.clips.findIndex((f) => f.c.id === info.id);
         if (destino > origen) destino -= 1;
         resultado = { tipo: 'mover', destino, origen };
+      } else if (info.tipo === 'clip' && info.f.c.plantilla) {
+        // El borde derecho de una plantilla cambia su duración.
+        const c = info.f.c;
+        const actual = c.duracion ?? motion.duracionBase(c.plantilla);
+        const nueva = redondear(acotar(actual + ds, motion.duracionMinima(c.plantilla), motion.DURACION_MAXIMA));
+        b.style.setProperty('width', `${ancho0 + (nueva - actual) * E.pps}px`);
+        resultado = { tipo: 'duracion', duracion: nueva };
       } else if (info.tipo === 'clip') {
         const c = info.f.c;
         const toma = escenaDe(c.escena)?.toma_s || 0;
@@ -1151,6 +1317,7 @@ function arrastrable(b, info) {
       let hecho = false;
       if (resultado?.tipo === 'mover' && resultado.destino !== resultado.origen) hecho = cambiar((ed) => moverClip(ed, info.id, resultado.destino));
       else if (resultado?.tipo === 'recorte') hecho = cambiar((ed) => actualizarClip(ed, info.id, resultado.cambios));
+      else if (resultado?.tipo === 'duracion') hecho = cambiar((ed) => actualizarPlantilla(ed, info.id, { duracion: resultado.duracion }));
       else if (resultado?.tipo === 'voz') hecho = cambiar((ed) => actualizarVoz(ed, info.id, resultado.cambios));
       if (!hecho) pintar();
     };
@@ -1163,14 +1330,19 @@ function arrastrable(b, info) {
   });
 }
 
-// Soltar una escena sobre una pista.
+// Soltar una escena sobre una pista (o una plantilla sobre la de video).
 function destinoEscena(pista, tipo) {
-  pista.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('text/escena')) { e.preventDefault(); pista.classList.add('destino'); } });
+  const acepta = (e) => {
+    const tipos = [...e.dataTransfer.types];
+    return tipos.includes('text/escena') || (tipo === 'video' && tipos.includes('text/plantilla'));
+  };
+  pista.addEventListener('dragover', (e) => { if (acepta(e)) { e.preventDefault(); pista.classList.add('destino'); } });
   pista.addEventListener('dragleave', () => pista.classList.remove('destino'));
   pista.addEventListener('drop', (e) => {
     pista.classList.remove('destino');
     const escena = e.dataTransfer.getData('text/escena');
-    if (!escena) return;
+    const plantilla = tipo === 'video' ? e.dataTransfer.getData('text/plantilla') : '';
+    if (!escena && !plantilla) return;
     e.preventDefault();
     const r = $('lienzo').getBoundingClientRect();
     const t = Math.max(0, (e.clientX - r.left - ORIGEN) / E.pps);
@@ -1178,6 +1350,7 @@ function destinoEscena(pista, tipo) {
     if (tipo === 'video') {
       let indice = d.clips.findIndex((f) => t < (f.inicio + f.fin) / 2);
       if (indice < 0) indice = d.clips.length;
+      if (plantilla) { agregarPlantillaEn(plantilla, indice); return; }
       const esc = escenaDe(escena);
       cambiar((ed) => { E.sel = { tipo: 'clip', id: agregarClip(ed, escenasIds(), escena, { indice, conVoz: !!(esc && esc.voz_s != null && esc.narracion.trim()) }) }; });
     } else {
@@ -1201,6 +1374,7 @@ function partirEnAguja() {
   }
   const f = E.sel?.tipo === 'clip' ? clipVista(E.sel.id) : v.clips.find((c) => t >= c.inicio_en_video && t < c.fin_en_video);
   if (!f || t <= f.inicio_en_video + 0.05 || t >= f.fin_en_video - 0.05) { aviso('Ponga la aguja dentro del clip para partirlo.', 'error'); return; }
+  if (f.plantilla) { aviso('Una plantilla no se parte: cambie su duración o agregue otra.', 'error'); return; }
   const u = t - f.inicio_en_video;
   const { T, quieto } = motor.tomaLocal(f, u);
   if (quieto) { aviso('Ese punto es el cuadro congelado del final: parta antes.', 'error'); return; }
@@ -1272,8 +1446,9 @@ function pintarToma() {
   const v = toma();
   if (E.modo !== 'toma') { ct.hidden = true; v.pause(); $('visor-nota').textContent = ''; return; }
   const c = E.sel?.tipo === 'clip' ? clipLocal(E.sel.id) : null;
-  ct.hidden = !c;
+  ct.hidden = !c || !!c.plantilla;
   if (!c) { $('visor-nota').textContent = 'Elija un clip en la línea de tiempo para ver su toma.'; return; }
+  if (c.plantilla) { $('visor-nota').textContent = 'Este clip es una plantilla: no tiene toma. Se ve en «Montaje».'; return; }
   $('visor-nota').textContent = `Toma de ${c.escena}: el clip va de ${seg(c.entrada || 0)} ${c.salida == null ? 'al final' : 'a ' + seg(c.salida)}.`;
   const src = `/media/toma/${encodeURIComponent(c.escena)}`;
   if (v.dataset.src !== src) { v.dataset.src = src; v.src = src; v.addEventListener('loadedmetadata', () => { v.currentTime = c.entrada || 0; pintarToma(); }, { once: true }); }
@@ -1299,6 +1474,7 @@ const ACCIONES_IA = {
   timeline_read: 'Leyó el montaje', voice_words: 'Leyó las palabras de una voz', clip_update: 'Cambió un clip', clip_split: 'Partió un clip',
   clip_move: 'Movió un clip', clip_add: 'Agregó un clip', clip_remove: 'Quitó un clip', voice_add: 'Agregó una voz', voice_update: 'Cambió una voz',
   voice_split: 'Partió una voz', voice_remove: 'Quitó una voz', replacements_set: 'Cambió los reemplazos', voice_settings: 'Revisó cómo suena la voz', render: 'Armó el video', frame_capture: 'Miró un cuadro',
+  template_list: 'Revisó las plantillas', template_add: 'Agregó una plantilla', template_update: 'Cambió una plantilla', brand_settings: 'Revisó la marca',
 };
 
 // La respuesta llega en Markdown: se muestra como texto llano.

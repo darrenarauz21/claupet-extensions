@@ -9,9 +9,12 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { escenasSinUsar, rutaEdicion } from './edicion.mjs';
+import { idiomaDe } from './guion.mjs';
 import { FUNDIDO, textoBarra } from './escenario.mjs';
 import { abrirProyecto, calcularMontaje, entradaMp3, entradaMp4, huella } from './montaje.mjs';
 import { exigirCarpetaPropia, exigirNoEnlace } from './seguro.mjs';
+import { leerMarca } from './marca.mjs';
+import { describirPlantillas } from '../../motion/catalogo.js';
 import { palabras } from './subtitulos.mjs';
 
 const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -37,6 +40,8 @@ export function vistaProyecto(raiz, { detalle = true } = {}) {
   const ctx = abrirProyecto(raiz);
   const { guion, rutas, edicion } = ctx;
   const m = calcularMontaje(ctx);
+  const marca = leerMarca(rutas.raiz);
+  const idioma = idiomaDe(guion);
   const escenas = guion.escenas.map((e) => {
     const video = join(rutas.video, e.id + '.mp4');
     const audio = join(rutas.audio, e.id + '.mp3');
@@ -57,6 +62,10 @@ export function vistaProyecto(raiz, { detalle = true } = {}) {
       congelado_s: redondear(f.congelar),
       voces: f.voces,
     };
+    if (f.plantilla) {
+      // Una plantilla no tiene toma: su largo es "duracion" (o el de su voz).
+      for (const k of ['escena', 'entrada', 'salida', 'ajuste', 'toma']) delete o[k];
+    }
     if (f.plan && f.plan.velocidad > 1.001) o.aceleracion = redondear(f.plan.velocidad);
     if (detalle) {
       o.ajustado_s = redondear(f.dvAjustado);
@@ -86,6 +95,15 @@ export function vistaProyecto(raiz, { detalle = true } = {}) {
     subtitulos: m.subtitulos.map((s) => ({ voz: s.voz, ini: redondear(s.ini), fin: redondear(s.fin), texto: s.texto, a_mano: !!s.aMano })),
     avisos: m.avisos,
     escenas_sin_usar: escenasSinUsar(edicion, guion),
+    plantillas: describirPlantillas(idioma),
+    marca: {
+      archivo: marca.existe ? 'marca.json' : 'sin marca.json (marca por defecto; se crea con brand_settings o desde el editor)',
+      ...marca.marca,
+      logo: marca.cruda.logo ?? null,
+      fuente: marca.cruda.fuente ?? null,
+      errores: marca.errores,
+      huella: marca.huella,
+    },
     render: {
       final: estadoRender(rutas, 'tutorial', edicion.revision),
       borrador: estadoRender(rutas, 'borrador', edicion.revision),
