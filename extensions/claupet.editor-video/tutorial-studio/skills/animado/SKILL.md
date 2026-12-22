@@ -10,7 +10,9 @@ Produce un MP4 de motion graphics con narración a partir de un tema. **No graba
 pantalla**: todo se dibuja en HTML + CSS + GSAP y se renderiza cuadro por cuadro.
 
 > Si lo que piden es **grabar un sistema web** (mostrar cómo se registra un
-> cliente, dónde queda un botón), esa es la skill `tutorial`, no esta.
+> cliente, dónde queda un botón), esa es la skill `tutorial`, no esta. Si es
+> un **video promocional sin narración paso a paso** (lanzamiento, teaser),
+> es la skill `film`, que arma la pieza con las plantillas de motion.
 
 ## 1. Preparar la PC (solo la primera vez)
 

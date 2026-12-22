@@ -24,6 +24,7 @@ const SESION_VALIDA = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const HERRAMIENTAS = [
   'timeline_read', 'voice_words', 'clip_update', 'clip_split', 'clip_move', 'clip_add', 'clip_remove',
   'voice_add', 'voice_update', 'voice_split', 'voice_remove', 'replacements_set', 'voice_settings', 'render', 'frame_capture',
+  'template_list', 'template_add', 'template_update', 'brand_settings',
 ].map((h) => `mcp__editor__${h}`);
 
 const INSTRUCCIONES = [
@@ -32,6 +33,7 @@ const INSTRUCCIONES = [
   'Antes de cambiar algo, llama a timeline_read. Cada cambio pide la revision de la respuesta anterior; si falla porque cambió, vuelve a leer.',
   'Los tiempos de la toma (start, end, at de los clips) son segundos de video/<escena>.mp4; los de la voz (start, end, at de las voces) son segundos de audio/<escena>.mp3. Corta la voz en el hueco entre dos palabras (voice_words).',
   'No necesitas armar el video: la persona lo ve en vivo. Usa frame_capture con scene y take_time si necesitas mirar una toma. Arma el video final (render con draft=false) solo si te lo piden.',
+  'Para una apertura, la portada de un capítulo, un mensaje o un cierre usa una plantilla de motion: template_list da las plantillas y sus campos, template_add la agrega y template_update cambia sus textos o su duración. Se dibujan con la marca del proyecto (brand_settings). Para mirar una, frame_capture con clip y clip_time.',
   'Puedes cambiar cómo suena la voz (voz, velocidad, expresión, estabilidad) con voice_settings. No puedes generar el audio ni grabar tomas: para la voz nueva, pide a la persona que pulse «Generar la voz de nuevo» en el editor (gasta créditos).',
   'Responde en español, en dos o tres frases cortas, diciendo qué cambiaste.',
 ].join('\n');
@@ -56,7 +58,7 @@ const comillasCmd = (a) => `"${String(a).replace(/"/g, '""')}"`;
 // Resume en una línea lo que hizo una herramienta, para el panel.
 function resumenHerramienta(nombre, entrada = {}) {
   const corto = nombre.replace(/^mcp__editor__/, '');
-  const que = entrada.id || entrada.scene || '';
+  const que = entrada.id || entrada.scene || entrada.template || '';
   return { herramienta: corto, detalle: que ? String(que).slice(0, 60) : '' };
 }
 

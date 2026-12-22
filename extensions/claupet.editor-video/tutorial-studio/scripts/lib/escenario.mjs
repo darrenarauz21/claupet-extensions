@@ -144,7 +144,11 @@ export async function dibujarLaminas(carpeta, geo, barra) {
 // fundido en vez de que la siguiente empiece antes.
 // transiciones[i] dice cómo entra la escena i: 'fundido' (por defecto) o
 // 'corte' (sin fundido). La de la primera escena no se usa.
-export function filtroEscenario({ n, duraciones, total, geo, anchoClip, altoClip, fps, transiciones = [] }) {
+// superpuestos: clips de plantilla que van a pantalla completa encima de todo,
+// cada uno { entrada (índice de la entrada de ffmpeg), inicio, duracion,
+// fundeEntrada, fundeSalida }. Con fundido de salida, su último cuadro se
+// sostiene mientras aparece lo que sigue.
+export function filtroEscenario({ n, duraciones, total, geo, anchoClip, altoClip, fps, transiciones = [], superpuestos = [] }) {
   const f = [];
   const t = (x) => x.toFixed(3);
   const funde = (i) => (transiciones[i] || 'fundido') === 'fundido';
@@ -184,8 +188,23 @@ export function filtroEscenario({ n, duraciones, total, geo, anchoClip, altoClip
     + `crop=w=${LIENZO.w}:h=${LIENZO.h}:x='${mx}+${mx}*sin(2*PI*t/26)':y='${my}+${my}*sin(2*PI*t/19+1)'[fondo]`);
 
   const y = `${SUBIDA}*pow(1-min(t/${ENTRADA},1),3)+${SUBIDA / 2}*pow(max(0,(t-${t(salida)})/${SALIDA}),2)`;
-  f.push(`[fondo][ventana]overlay=x=0:y='${y}':eval=frame:shortest=1:format=auto,`
-    + 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
+  f.push(`[fondo][ventana]overlay=x=0:y='${y}':eval=frame:shortest=1:format=auto[base0]`);
+
+  // Las plantillas, a pantalla completa, cada una en su tramo.
+  let base = 'base0';
+  superpuestos.forEach((p, i) => {
+    const fin = p.inicio + p.duracion;
+    const sostener = p.fundeSalida ? `,tpad=stop_mode=clone:stop_duration=${t(FUNDIDO)}` : '';
+    const fundidos = (p.fundeEntrada ? `,fade=t=in:st=${t(p.inicio)}:d=${FUNDIDO}:alpha=1` : '')
+      + (p.fundeSalida ? `,fade=t=out:st=${t(fin)}:d=${FUNDIDO}:alpha=1` : '');
+    const hasta = fin + (p.fundeSalida ? FUNDIDO : 0);
+    f.push(`[${p.entrada}:v]scale=${LIENZO.w}:${LIENZO.h}:flags=lanczos,settb=AVTB${sostener},`
+      + `setpts=PTS-STARTPTS+${t(p.inicio)}/TB,format=rgba${fundidos}[sp${i}]`);
+    f.push(`[${base}][sp${i}]overlay=x=0:y=0:eof_action=pass:format=auto:enable='between(t,${t(p.inicio)},${t(hasta)})'[base${i + 1}]`);
+    base = `base${i + 1}`;
+  });
+
+  f.push(`[${base}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,`
     + 'setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv[v]');
 
   return f.join(';\n');

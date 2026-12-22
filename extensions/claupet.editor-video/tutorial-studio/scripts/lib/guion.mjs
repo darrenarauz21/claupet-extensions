@@ -26,6 +26,9 @@ export function resolverUrl(url, raiz) {
   return pathToFileURL(isAbsolute(url) ? url : join(raiz, url)).href;
 }
 
+// Idioma de los textos por defecto de las plantillas: el de los subtítulos.
+export const idiomaDe = (guion) => (/^en/i.test(guion.idioma_subtitulos || '') ? 'en' : 'es');
+
 export function leerGuion(proyecto) {
   const rutas = rutasProyecto(proyecto);
   if (!existsSync(rutas.guion)) throw new Error('No existe ' + rutas.guion);

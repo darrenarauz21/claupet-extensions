@@ -15,6 +15,12 @@ El montaje tiene dos pistas: **video** (`clips`) y **voz** (`voces`).
   ],
   "clips": [                     // pista de video, en orden: uno detrás del otro
     {
+      "id": "abre",              // un clip de plantilla de motion (ver más abajo)
+      "plantilla": "apertura",   // apertura, rejilla, cortina, aurora o cierre
+      "duracion": 5,             // s; opcional, cada plantilla tiene la suya
+      "textos": { "titulo": "Cómo dar de alta un cliente", "subtitulo": "En tres pasos" }
+    },
+    {
       "id": "alta-a",            // único entre los clips: letras, números, - y _
       "escena": "02-alta",       // toma video/02-alta.mp4
       "entrada": 0,              // s de la toma donde empieza (0 por defecto)
@@ -49,6 +55,29 @@ El montaje tiene dos pistas: **video** (`clips`) y **voz** (`voces`).
 - Los subtítulos salen de la alineación de cada voz y se ubican donde suena. `subtitulos` en una voz los reemplaza a mano; `reemplazos` corrige las grafías fonéticas en los generados.
 - `revision` sirve para no pisar cambios: quien guarda con una revisión vieja recibe un error y vuelve a leer.
 - La versión 1 (la voz y los subtítulos dentro de cada clip) se convierte sola al leerla.
+
+## Clips de plantilla
+
+Un clip con `plantilla` en vez de `escena` no tiene toma: se dibuja con el motor de `motion/` y la marca del proyecto, a pantalla completa encima del escenario. Lleva `duracion` (opcional, entre la mínima de la plantilla y 60 s) y `textos` (`{ campo: texto }`, una línea cada uno). No lleva `entrada`, `salida` ni `ajuste`; sí `transicion` y `pausa_final`. Una voz vinculada más larga que la plantilla la alarga sin congelarla. Las plantillas, sus campos y sus duraciones los lista `template_list`.
+
+Al exportar, cada plantilla se dibuja en `.trabajo/plantillas/` (se rehace solo si cambian su plantilla, sus textos, su largo o la marca). Bajo una plantilla, la ventana del escenario sostiene el primer cuadro de la escena que sigue, así el fundido de salida muestra la escena y no un doble.
+
+## Marca: `marca.json`
+
+La identidad con la que se dibujan las plantillas. Todos los campos son opcionales; lo que falte toma una paleta neutra.
+
+```jsonc
+{
+  "nombre": "Acme",                          // lo usa el cierre; hasta 40 caracteres
+  "colores": ["#0EA5E9", "#F43F5E", "#22C55E"], // de 2 a 8, #RRGGBB; el primero es el principal
+  "oscuro": "#0B0B12",                       // fondo de apertura y aurora
+  "claro": "#F5F6FA",                        // fondo de rejilla, cortina y cierre
+  "logo": "marca/logo.svg",                  // SVG, PNG, JPG o WebP, hasta 5 MB, dentro del proyecto
+  "fuente": "marca/fuente.woff2"             // TTF, OTF, WOFF o WOFF2, hasta 10 MB, dentro del proyecto
+}
+```
+
+Se cambia con `brand_settings` o desde el editor (Detalles del proyecto › Marca de las plantillas). El logo y la fuente se piden por nombre fijo: nunca se sirve otro archivo. Use una fuente cuya licencia permita incrustarla en video.
 
 ## Comandos
 
