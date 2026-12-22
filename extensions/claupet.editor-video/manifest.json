@@ -27,7 +27,7 @@
       "type": "string",
       "default": "http://127.0.0.1:8001",
       "label": {
-        "es": "Servidor de ACE-Step para generar música (el de esta máquina o uno propio con https)",
+        "es": "Servidor de ACE-Step para la música (el de este equipo o uno propio con https)",
         "en": "ACE-Step server for music generation (this machine's or your own over https)"
       }
     },

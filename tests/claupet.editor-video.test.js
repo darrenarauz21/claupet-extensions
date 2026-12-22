@@ -68,6 +68,11 @@ test("el servidor de ACE-Step es un ajuste con dirección local por defecto y cl
   assert.equal(env.ACESTEP_API_KEY, "{setting:acestepKey}");
 });
 
+test("las etiquetas de los ajustes caben en el límite de Claupet (80)", () => {
+  for (const s of manifest.settings || [])
+    for (const t of textos(s.label)) assert.ok(t.length <= 80, `${s.key}: etiqueta de ${t.length}`);
+});
+
 test("pide el permiso de voz para narrar con la voz de Claupet", () => {
   assert.ok((manifest.permissions || []).includes("voice"));
 });
