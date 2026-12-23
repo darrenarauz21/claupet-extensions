@@ -12,6 +12,10 @@ generar, pedir e importar claves, pero ninguna herramienta les devuelve un valor
 - **Registro de uso**: `registro-uso.jsonl`, con el agente, la sesión, la carpeta, qué hizo, para qué y cómo salió.
   Nunca un valor. `/boveda` muestra los últimos.
 
+- **Pantalla** (`ui/index.html`, `lib/screen.js`): en el box Extensiones de Claupet Console (2.8.5 o más nuevo). La persona
+  ve sus claves, las crea, las reemplaza, decide si se usan sin preguntar y mira los últimos usos. Lo que se escribe va al
+  broker y no vuelve: la pantalla tampoco recibe valores.
+
 Herramientas, ninguna devuelve un valor:
 
 | Herramienta | Qué hace |
@@ -46,5 +50,6 @@ Secrets your agents use without reading them. A broker that Claupet starts with 
 person on the island and logs every use; each agent's MCP server only forwards requests to it over a local channel. The
 vault is sealed with AES-256-GCM and its key is protected by the system (DPAPI, Keychain or Secret Service). Agents can
 list, create, generate, request, import, test and revoke secrets, and use them in HTTP requests (with HMAC, AWS SigV4 or
-HTTP Message Signatures) and commands, with values masked in what comes back; no tool returns a value. Needs Node.js. Tested on
+HTTP Message Signatures) and commands, with values masked in what comes back; no tool returns a value. In Claupet Console
+(2.8.5 or newer) it has its own screen to see, create and replace secrets and check their last uses; it never gets a value either. Needs Node.js. Tested on
 Windows; untested on macOS and Linux.
