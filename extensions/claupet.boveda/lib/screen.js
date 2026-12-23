@@ -242,7 +242,7 @@ class Screen {
     const base = { gate, wait: permits.wait, pin: vault.hasPin, settings: vault.settings };
     if (gate) return { ...base, codes: gate === "codes" ? this.codes : [], some: vault.count > 0 };
     vault.emptyTrash();
-    const entries = [...vault.entries.values()].sort((a, b) => a.title.localeCompare(b.title));
+    const entries = [...vault.entries.values()].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
     const chosen = entries.find((e) => e.id === id);
     return {
       ...base, agents: vault.agentsPin, left: vault.codes, folders: vault.folders,

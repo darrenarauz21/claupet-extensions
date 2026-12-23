@@ -35,7 +35,7 @@ h4{margin:24px 0 8px;font-size:13px;color:var(--claupet-secondary);font-weight:6
 .quiet{color:var(--claupet-tertiary);font-size:13px;margin:8px 0 0}
 .hosts span{display:inline-block;background:var(--claupet-pill);border-radius:999px;padding:4px 11px;margin:0 6px 6px 0;font-size:13px}
 .use{display:grid;grid-template-columns:86px 96px minmax(0,1fr) auto;gap:12px;padding:7px 0;color:var(--claupet-secondary);font-size:13px}.use i{font-style:normal;color:var(--claupet-tertiary)}.ok{color:var(--claupet-ok)}.no{color:var(--claupet-danger)}
-.mid{height:100%;display:grid;place-content:center;justify-items:center;text-align:center;gap:6px;color:var(--claupet-secondary);padding:30px}.mid>b{color:var(--claupet-text);font-size:16px}.mid p{margin:0;max-width:44ch}.mid .a{display:flex;gap:8px;margin-top:12px}
+.mid{height:100%;overflow:auto;display:grid;place-content:safe center;justify-items:center;text-align:center;gap:6px;color:var(--claupet-secondary);padding:30px}.mid>b{color:var(--claupet-text);font-size:16px}.mid p{margin:0;max-width:44ch}.mid .a{display:flex;gap:8px;margin-top:12px}
 .cta{background:var(--claupet-accent);color:var(--claupet-on-accent);font-weight:600;border-radius:10px;padding:8px 14px}.sub{background:var(--claupet-pill);border-radius:10px;padding:8px 14px}.link{color:var(--claupet-accent);padding:6px 8px;border-radius:8px}.link:hover{background:var(--claupet-pill)}.dan{color:var(--claupet-danger)}
 .in{display:block;width:100%;height:38px;border:1px solid var(--claupet-line);border-radius:10px;background:var(--claupet-surface);padding:0 11px;color:var(--claupet-text)}textarea.in{height:84px;padding:9px 11px;resize:vertical}select.in option{background:var(--claupet-raised);color:var(--claupet-text)}
 .lab{display:block;margin-bottom:14px;color:var(--claupet-secondary);font-size:13px}.lab .in{margin-top:5px;font-size:14px}.bad{color:var(--claupet-danger);font-size:13px;margin:0 0 12px}
@@ -84,7 +84,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
 
   // S: lo último que contó la extensión, sin valores secretos. st: lo que pasa en la pantalla.
   var S = null;
-  var st = { nav: "all", sel: null, q: "", show: {}, edit: null, orig: "", ask: null, toast: null, menu: null, imp: null, side: false, err: "", wait: 0, seen: {}, code: false, setup: false, change: null, saved: false, undo: null };
+  var st = { nav: "all", sel: null, q: "", show: {}, edit: null, orig: "", ask: null, toast: null, menu: null, imp: null, side: false, err: "", wait: 0, seen: {}, code: false, setup: false, change: null, saved: false, undo: null, unnamed: false, from: null };
   var asked = 0, busy = false, touched = 0;
 
   function api(method, params, wait) { return claupet.call(method, params || {}, { wait: !!wait }); }
@@ -297,7 +297,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     var e = st.edit, note = e.kind === "note", s = STRENGTH[e.strength] || STRENGTH.empty, plain = 'autocomplete="off" spellcheck="false"';
     var h = '<form class="det" data-form="edit"><div class="scr"><div class="dh"><div><h3>' + (e.id ? t("Editar ", "Edit ") + E(e.before) : t("Entrada nueva", "New entry")) + "</h3></div></div>";
     if (!e.id) h += '<div class="opt" role="group" aria-label="' + t("Tipo", "Type") + '" style="margin-bottom:16px">' + Object.keys(KIND).map(function (k) { return '<button type="button" data-kind="' + k + '" aria-pressed="' + (e.kind === k) + '">' + KIND[k][1] + "</button>"; }).join("") + "</div>";
-    h += '<div class="duo"><label class="lab">' + t("Título", "Title") + V("title", e.title, 'maxlength="80"') + '</label><label class="lab">' + t("Carpeta", "Folder") + '<select class="in" data-v="folder"><option value="">' + t("Sin carpeta", "No folder") + "</option>" + S.folders.map(function (d) { return '<option value="' + E(d.id) + '" ' + (e.folder === d.id ? "selected" : "") + ">" + E(d.name) + "</option>"; }).join("") + "</select></label></div>" + err();
+    h += '<div class="duo"><label class="lab">' + t("Título", "Title") + V("title", e.title, 'maxlength="80"') + '</label><label class="lab">' + t("Carpeta", "Folder") + '<select class="in" data-v="folder"><option value="">' + t("Sin carpeta", "No folder") + "</option>" + S.folders.map(function (d) { return '<option value="' + E(d.id) + '" ' + (e.folder === d.id ? "selected" : "") + ">" + E(d.name) + "</option>"; }).join("") + "</select></label></div>" + (st.unnamed ? "" : err());
     if (e.kind === "login") h += '<div class="duo"><label class="lab">' + t("Usuario", "User") + V("username", e.username, plain) + '</label><label class="lab">' + t("Sitio", "Site") + V("site", e.site, plain + ' placeholder="' + t("ejemplo.com", "example.com") + '"') + "</label></div>";
     if (e.kind === "api") h += '<div class="duo"><label class="lab">' + t("Nombre de la variable", "Variable name") + '<input class="in mono" data-v="variable" value="' + E(e.variable) + '" placeholder="API_KEY" maxlength="64" ' + plain + '></label><label class="lab">' + t("Vence, si aplica", "Expires, if it does") + '<input class="in" type="date" data-v="expires" value="' + E(e.expires) + '"></label></div>';
     if (!note) {
@@ -313,6 +313,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
         (file ? "" : '<button type="button" class="ib' + (f.secret ? " held" : "") + '" data-hid="' + i + '" title="' + (f.secret ? t("Secreto: se guarda oculto", "Secret: it is kept hidden") : keep) + '" aria-label="' + keep + '" aria-pressed="' + !!f.secret + '">' + I("lock") + "</button>") +
         '<button type="button" class="ib" data-cx="' + i + '" title="' + t("Quitar campo", "Remove field") + '" aria-label="' + t("Quitar campo", "Remove field") + '">' + I("x") + "</button></span></div>";
     }).join("");
+    if (st.unnamed) h += err();
     h += '<button type="button" class="link" data-act="addf" style="margin-left:-8px">' + t("Agregar un campo", "Add a field") + "</button><h4>" + t("Agentes que pueden usarla", "Agents that can use it") + "</h4>" + agents(e.policy, "eag") + '<p class="quiet">' + agentsText(e.policy) + "</p>" +
       (e.policy === "none" ? "" : '<label class="lab" style="margin-top:16px">' + t("Puede enviarse a", "It can be sent to") + V("hosts", e.hosts, plain + ' placeholder="' + t("api.ejemplo.com, otro.ejemplo.com", "api.example.com, other.example.com") + '"') + "</label>");
     return h + '</div><div class="sv"><button type="button" class="sub" data-act="cancel">' + t("Cancelar", "Cancel") + '</button><button class="cta">' + t("Guardar", "Save") + "</button></div></form>";
@@ -363,7 +364,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     if (a.input != null) h += '<label class="lab">' + t("Nombre", "Name") + '<input class="in" id="ai" value="' + E(a.input) + '" maxlength="40" autocomplete="off"></label>';
     if (a.pin) h += '<label class="lab">' + t("PIN o contraseña de ahora", "Current PIN or password") + '<input class="in" id="ai" ' + SECRET + off() + "></label>" + perr();
     else h += err();
-    return h + '<div class="a"><button type="button" class="sub" data-act="noask">' + (a.no || t("Cancelar", "Cancel")) + '</button><button class="cta"' + (a.pin ? off() : ' id="aok"') + ">" + E(a.ok) + "</button></div></form></div>";
+    return h + '<div class="a"><button type="button" class="sub" data-act="noask" id="ano">' + (a.no || t("Cancelar", "Cancel")) + '</button><button class="cta"' + (a.pin ? off() : "") + ">" + E(a.ok) + "</button></div></form></div>";
   }
   function toast() {
     var o = st.toast;
@@ -409,8 +410,15 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     var tops = SCROLLS.map(function (q) { return $(q) ? $(q).scrollTop : 0; });
     app.innerHTML = '<div class="c"' + (st.ask ? " inert" : "") + ">" + view() + "</div>" + toast() + dialog();
     if (!focus) SCROLLS.forEach(function (q, i) { if ($(q)) $(q).scrollTop = tops[i]; });
-    var f = focus ? $(focus) : key ? $(key) : null;
-    if (!f && st.ask) f = $("#ai") || $("#aok");
+    var f = focus ? $(focus) : key ? $(key) : null, lost = a && a !== document.body && !f;
+    // El diálogo se acuerda de qué botón lo abrió, para devolverle el teclado.
+    if (st.ask) st.from = st.from || key;
+    else if (st.from || lost) {
+      if (!f && !door()) f = (st.from && $(st.from)) || $(".row.on") || $(".n.on");
+      st.from = null;
+    }
+    if (!f && st.ask) f = $("#ai") || $("#ano");
+    if ($(".menu")) $(".menu").scrollIntoView({ block: "nearest" });
     if (!f) return;
     f.focus({ preventScroll: !focus });
     if (focus && f.select && f.type !== "password") f.select();
@@ -454,11 +462,12 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
   /** Mira si algo cambió. Lo que la persona está escribiendo no se vuelve a dibujar. */
   function poll() {
     if (document.hidden || busy || !S || S.gate === "error") return;
-    var gate = S.gate, before = last;
+    var gate = S.gate, before = last, waiting = st.wait;
     load().then(function (ok) {
       if (!ok) return;
       last = JSON.stringify([S, new Date().getMinutes()]);
       if (S.gate !== gate) return draw(S.gate ? "#g1" : null);
+      if (waiting && !st.wait) { st.err = ""; return draw(st.ask ? "#ai" : S.gate ? "#g1" : null); }
       if (last !== before && !S.gate && !st.edit && !st.ask && !st.setup && !st.change && !(st.imp && st.imp.step === "phrase")) draw();
     }, function (e) { console.error(e); });
   }
@@ -467,7 +476,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
   function send(work, focus, where) {
     if (busy) return Promise.resolve();
     busy = true;
-    return Promise.resolve().then(work).then(function (f) { return refresh(f || focus); }, function (e) {
+    return Promise.resolve().then(work).then(function (f) { return refresh(typeof f === "string" ? f : focus); }, function (e) {
       if (where) { st.err = e.message; draw(where); } else { say(e.message); return refresh(); }
     }).catch(function (e) { say(e.message); draw(); }).finally(function () { busy = false; });
   }
@@ -516,7 +525,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
           var note = f.kind === "note";
           st.edit = Object.assign(f, { before: f.title, hosts: f.hosts.join(", "), text: note ? f.secret : "" });
           begin();
-          return f.kind === "login" && f.secret ? measure(f.secret).then(function (level) { st.edit.strength = level; }) : null;
+          return !note && f.secret ? measure(f.secret).then(function (level) { st.edit.strength = level; }) : null;
         }).then(function () { return '[data-v="title"]'; });
       });
     },
@@ -529,7 +538,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
       generated().then(function () { draw(); });
     },
     again: function () { generated().then(function (ok) { if (ok && $("#gv")) $("#gv").textContent = st.edit.gen.value; }); },
-    usegen: function () { var e = st.edit; e.secret = e.gen.value; e.gen = null; e.see = S.settings.hide; if (e.type !== "url") e.type = "text"; measure(e.secret).then(function (level) { e.strength = level; draw(); }); },
+    usegen: function () { var e = st.edit; e.secret = e.gen.value; e.gen = null; e.see = S.settings.hide; if (e.type !== "url") e.type = "text"; measure(e.secret).then(function (level) { e.strength = level; draw('[data-act="gen"]'); }); },
     addf: function () { st.edit.custom.push({ label: "", value: "", secret: false, type: "text" }); draw('[data-cf="' + (st.edit.custom.length - 1) + ',label"]'); },
     fav: function () { var x = row(); send(function () { return api("favorite", { id: x.id, on: !x.favorite }); }); },
     site: function () { send(function () { return api("open", { id: st.sel }).then(function () { say(t("Se abre en su navegador.", "It opens in your browser.")); }); }); },
@@ -547,7 +556,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     },
     undo: function () { var id = st.undo; st.toast = null; send(function () { return api("restore", { id: id }).then(function () { st.sel = id; if (st.nav === "trash") st.nav = "all"; }); }); },
     restore: function () { send(function () { return api("restore", { id: st.sel }).then(function () { st.nav = "all"; say(t("Restaurada.", "Restored.")); }); }); },
-    purge: function () { var x = row(); st.err = ""; st.ask = { title: t("¿Borrar «" + x.title + "» para siempre?", "Delete “" + x.title + "” forever?"), text: t("No se puede recuperar.", "It cannot be recovered."), ok: t("Borrar", "Delete"), work: function () { return api("purge", { id: x.id }); } }; draw("#aok"); },
+    purge: function () { var x = row(); st.err = ""; st.ask = { title: t("¿Borrar «" + x.title + "» para siempre?", "Delete “" + x.title + "” forever?"), text: t("No se puede recuperar.", "It cannot be recovered."), ok: t("Borrar", "Delete"), work: function () { return api("purge", { id: x.id }); } }; draw("#ano"); },
     noask: function () { st.ask = null; st.err = ""; draw(); },
     newfolder: function () { st.err = ""; st.ask = { title: t("Nueva carpeta", "New folder"), input: "", ok: t("Crear", "Create"), work: function (name) { return api("addFolder", { name: name }).then(function (r) { if (!dirty()) { st.nav = "d:" + r.id; st.edit = null; st.q = ""; } }); } }; draw("#ai"); },
     chpin: function () { pinned(t("Cambiar PIN o contraseña", "Change PIN or password"), "", t("Continuar", "Continue"), function (pin) { return api("verify", { pin: pin }).then(function (r) { if (r.ok) st.change = { pin: pin }; return r; }); }); },
@@ -565,6 +574,14 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     }
   };
 
+  /** Lo cierra sin volver a dibujar: lo que sigue puede cambiar solo el aviso. */
+  function closeMenu() {
+    st.menu = null;
+    var menu = $(".menu"), dots = $(".dots[aria-expanded=true]");
+    if (menu) menu.remove();
+    if (dots) dots.setAttribute("aria-expanded", "false");
+  }
+
   function copy(label, method, params) {
     api(method, params).then(function (r) { copied(label, r.seconds); drawToast(); }, function (e) { say(e.message); drawToast(); });
   }
@@ -579,12 +596,12 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     }
     if (!S || b.type === "submit" && b.closest("form")) return;
     var d = b.dataset, x = S.entries ? row() : null;
-    if (d.menu == null && st.menu) st.menu = null;
+    if (d.menu == null && st.menu) closeMenu();
     if (dirty() && !st.ask && (d.nav || d.id || ["lock", "new", "cancel"].includes(d.act))) {
       var again = keyOf(b);
       st.err = "";
       st.ask = { title: t("¿Descartar los cambios?", "Discard the changes?"), text: t("Lo que escribió no se ha guardado.", "What you typed has not been saved."), ok: t("Descartar", "Discard"), no: t("Seguir editando", "Keep editing"), local: function () { st.edit = null; if (d.act !== "cancel") setTimeout(function () { var y = $(again); if (y) y.click(); }); } };
-      return draw("#aok");
+      return draw("#ano");
     }
     if (d.act) return A[d.act]();
     if (d.nav) {
@@ -611,7 +628,7 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     if (d.file) return send(function () { return api("pickFile", { id: x.id, field: d.file }, true).then(function (r) { if (!r.cancelled) say(t("Archivo guardado.", "File saved.")); }); });
     if (d.ag) return send(function () { return api("policy", { id: x.id, policy: d.ag }); });
     if (d.eag) { st.edit.policy = d.eag; return draw(); }
-    if (d.kind) { var ed = st.edit; ed.kind = d.kind; ed.policy = d.kind === "api" ? "ask" : "none"; ed.gen = null; return draw(); }
+    if (d.kind) { var ed = st.edit, from = ed.kind === "note" ? "text" : "notes", to = d.kind === "note" ? "text" : "notes", typed = ed[from]; ed[from] = ""; ed[to] = typed; ed.kind = d.kind; ed.policy = d.kind === "api" ? "ask" : "none"; ed.gen = null; return draw(); }
     if (d.cv) { if (st.seen[d.cv]) delete st.seen[d.cv]; else st.seen[d.cv] = S.settings.hide; return draw(); }
     if (d.hid) { var c = st.edit.custom[+d.hid]; c.secret = !c.secret; return draw(); }
     if (d.cx) { st.edit.custom.splice(+d.cx, 1); st.seen = {}; return draw(); }
@@ -716,15 +733,17 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
       if (a.pin && !pinAnswer(r, "#ai")) return;
       st.ask = null;
       return refresh(st.change ? "#g1" : null);
-    }, i ? "#ai" : "#aok");
+    }, i ? "#ai" : "#ano");
   }
 
   function saveSubmit() {
     var e = st.edit;
+    st.unnamed = false;
     if (!e.title.trim()) { st.err = t("Póngale un título.", "Give it a title."); return draw('[data-v="title"]'); }
     // Un campo sin nada escrito no se guarda; con un valor y sin nombre, se perdería sin avisar.
     var custom = e.custom.filter(function (f) { return f.label.trim() || f.value || f.type === "file"; });
     var unnamed = custom.find(function (f) { return !f.label.trim(); });
+    st.unnamed = !!unnamed;
     if (unnamed) { st.err = t("Póngale nombre a cada campo.", "Give each field a name."); return draw('[data-cf="' + e.custom.indexOf(unnamed) + ',label"]'); }
     var form = {
       id: e.id, kind: e.kind, title: e.title, folder: e.folder, notes: e.notes, policy: e.policy, username: e.username, site: e.site, variable: e.variable, expires: e.expires,
@@ -785,5 +804,6 @@ textarea.long{height:84px;font:13.5px/1.45 Consolas,"SF Mono",monospace}.masked{
     });
   })();
   setInterval(poll, REFRESH);
+  document.addEventListener("visibilitychange", poll);
 })();
 </script></body></html>

@@ -670,3 +670,10 @@ test("con el costo de verdad, probar un PIN cuesta 128 MB y también abre", asyn
   assert.equal((await page("unlock", { pin: "malo00" })).ok, false);
   assert.equal((await page("unlock", { pin: PIN })).ok, true);
 });
+
+test("la lista va por título, con los números en su orden", async (t) => {
+  const { page } = open(t);
+  await page("skipPin");
+  for (const title of ["Cuenta 10", "cuenta 2", "Cuenta 1"]) await page("save", { form: login({ title }) });
+  assert.deepEqual((await page("state")).entries.map((e) => e.title), ["Cuenta 1", "cuenta 2", "Cuenta 10"]);
+});
