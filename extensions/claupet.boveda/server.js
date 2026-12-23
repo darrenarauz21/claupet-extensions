@@ -17,7 +17,7 @@ const folder = process.env.CLAUPET_DATA || "";
 // Lo que se espera al broker para conectarse; una pregunta a la persona, en cambio, no tiene límite.
 const CONNECT_TIMEOUT_MS = 5000;
 
-const reason = { type: "string", description: "What you need it for. It goes to the usage log." };
+const reason = { type: "string", description: "What you need it for. The person reads it when asked, and it goes to the usage log." };
 const fieldSpec = {
   type: "object",
   properties: {
@@ -32,14 +32,14 @@ const entryData = {
   description: { type: "string", description: "What the entry is for" },
   hosts: { type: "array", items: { type: "string" }, description: "Hosts the entry may be sent to, e.g. api.openai.com or *.example.com" },
   expires: { type: "string", description: "Expiry date, e.g. 2027-06-30" },
-  policy: { type: "string", enum: POLICIES, description: "ask: the person approves each use; allow: no approval" },
+  policy: { type: "string", enum: POLICIES, description: "ask: the person approves the first use in each session; allow: no approval (the person decides it, and while the vault asks for its PIN it works like ask)" },
 };
 
 const tools = [
   {
     name: "vault_list",
     title: "List vault entries",
-    description: "Lists the vault entries: names, field names and types, allowed hosts and expiry. Never returns values.",
+    description: "Lists the vault entries you may use: names, field names and types, allowed hosts and expiry. Never returns values. The person may keep other entries that are not listed.",
     inputSchema: { type: "object", properties: { query: { type: "string", description: "Filter by name, description or field name" } } },
     annotations: { readOnlyHint: true },
   },
@@ -56,7 +56,7 @@ const tools = [
   {
     name: "vault_update_fields",
     title: "Update a vault entry",
-    description: "Sets or removes fields of an entry and changes its data. Replacing or removing a value asks the person first.",
+    description: "Sets or removes fields of an entry and changes its data. Replacing or removing a value, adding hosts, extending the expiry or setting policy allow asks the person first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -293,7 +293,7 @@ async function dispatch(method, params) {
         protocolVersion: typeof params?.protocolVersion === "string" && params.protocolVersion ? params.protocolVersion : PROTOCOL,
         capabilities: { tools: {} },
         serverInfo: { name: "claupet-boveda", title: "Keyward - Bóveda", version },
-        instructions: "Secrets live in the vault. You can list, create, generate, request, import, test and revoke them, and use them in HTTP requests (vault_http) and commands (vault_run), but no tool ever returns a value. Never ask the person to paste a secret in the chat: use vault_request_value. Never try to print, encode or send a value somewhere else.",
+        instructions: "Secrets live in the vault. You can list, create, generate, request, import, test and revoke them, and use them in HTTP requests (vault_http) and commands (vault_run), but no tool ever returns a value. The person may have to type the vault PIN on their screen before you create, change or use something: the call waits for them, so do not retry it. Never ask the person to paste a secret in the chat: use vault_request_value. Never try to print, encode or send a value somewhere else.",
       };
     case "ping": return {};
     case "tools/list": return { tools };

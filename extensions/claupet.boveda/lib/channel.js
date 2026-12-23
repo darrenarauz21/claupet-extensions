@@ -56,6 +56,7 @@ function receive(socket, onMessage) {
       } catch {
         return socket.destroy();
       }
+      if (message === null || typeof message !== "object") return socket.destroy();
       onMessage(message);
     }
   });

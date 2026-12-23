@@ -41,7 +41,7 @@ function target(address, hosts) {
 /** Pone los valores de `fields` donde el texto dice {{CAMPO}}. Anota en `used` los campos que puso. */
 function fill(template, fields, used) {
   return String(template).replace(PLACEHOLDER, (all, name) => {
-    const field = fields[name];
+    const field = Object.hasOwn(fields, name) ? fields[name] : null;
     if (!field) throw new HttpError(`The entry has no field ${name}.`);
     if (field.value === "") throw new HttpError(`The field ${name} has no value yet.`);
     used.add(name);
@@ -56,7 +56,8 @@ async function send({ url, method, headers, body }) {
   try {
     response = await fetch(url, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (e) {
-    throw new HttpError(`The request failed: ${e.cause?.code ?? e.message}`);
+    // El mensaje de una cabecera que no sirve la trae entera, con el valor puesto.
+    throw new HttpError(`The request failed: ${e.cause?.code ?? (e.name === "TimeoutError" ? "timeout" : "a header or the body is not valid")}`);
   }
   const bytes = Buffer.from(await response.arrayBuffer());
   return {
