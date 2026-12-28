@@ -23,7 +23,7 @@ const HOUR = 60 * 60 * 1000;
 const keystore = { protect: (key) => ({ kind: "test", blob: key.toString("hex") }), unprotect: (d) => Buffer.from(d.blob, "hex") };
 
 /** Un broker con el almacén del sistema simulado; `answer` contesta lo que se le pregunta a la persona. */
-function open(t, answer = () => ({ choice: "allow" }), { folder, store = keystore } = {}) {
+function open(t, answer = () => ({ choice: "allow" }), { folder, store = keystore, hello = { windows: false, ready: false } } = {}) {
   if (!folder) {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "boveda-"));
     t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
@@ -41,6 +41,7 @@ function open(t, answer = () => ({ choice: "allow" }), { folder, store = keystor
   const broker = new Broker({
     folder, keystore: store, host, now: () => new Date(clock.time), sleep: async (ms) => { clock.slept += ms; clock.time += ms; },
     clipboard: { copy: async (text, seconds) => { copied.push([text, seconds]); }, wipe: async () => { copied.push("wipe"); } }, browse: (url) => browsed.push(url),
+    hello, places: { downloads: () => folder, show: (file) => browsed.push(file) },
   });
   const join = (client = "Claude Code") => {
     const session = { client, folder, approved: new Set() };
@@ -410,7 +411,7 @@ test("importa un respaldo de Keyward sin tocar lo que ya está", async (t) => {
   const { entries } = await page("state");
   assert.deepEqual(entries.map((e) => [e.title, e.kind, e.favorite, e.days]), [["Banco", "login", false, null], ["Correo", "login", true, null], ["Pagos", "api", false, 5], ["Seguro", "note", false, null]]);
   const detail = async (n) => (await page("state", { id: entries[n].id })).detail;
-  assert.deepEqual((await detail(1)).fields.map((f) => f.label), ["USERNAME", "PASSWORD", "URL", "Pista", "Clave de los códigos de un solo uso"]);
+  assert.deepEqual((await detail(1)).fields.map((f) => f.label), ["USERNAME", "PASSWORD", "TOTP", "URL", "Pista"]);
   assert.equal((await detail(1)).fields[1].updated, "2025-02-03T00:00:00.000Z");
   assert.deepEqual((await detail(2)).fields.map((f) => [f.label, f.value]), [["API_KEY", undefined], ["Ambiente", "Producción"], ["Permisos", "lectura"]]);
   assert.equal((await page("reveal", { id: entries[3].id, field: "TEXT" })).value, "Póliza\n123");
@@ -627,7 +628,7 @@ test("un agente no pisa lo que la persona cambió mientras contestaba, ni sus no
   };
   asked.length = 0;
   await ask("update", { name: "OPENAI", set: [{ name: "API_KEY", value: "a" }, { name: "ORG", value: "b" }] });
-  assert.deepEqual(asked.map((q) => /quitar: ([^.]+)\./.exec(q.text)[1]), ["API_KEY", "ORG"]);
+  assert.deepEqual(asked.map((q) => /(?:quitar|reemplazar): ([^.]+)\./.exec(q.text)[1]), ["API_KEY", "ORG"]);
 
   // Mientras se le pregunta, esa entrada pasa a llamarse distinto y otra toma su nombre.
   during = async () => {
@@ -676,4 +677,383 @@ test("la lista va por título, con los números en su orden", async (t) => {
   await page("skipPin");
   for (const title of ["Cuenta 10", "cuenta 2", "Cuenta 1"]) await page("save", { form: login({ title }) });
   assert.deepEqual((await page("state")).entries.map((e) => e.title), ["Cuenta 1", "cuenta 2", "Cuenta 10"]);
+});
+
+// ── 0.4.0 ──
+
+const totp = lib("lib/totp.js");
+const DAY = 24 * HOUR;
+const KEY = "JBSWY3DPEHPK3PXP";
+
+test("los códigos de verificación son los del RFC 6238", () => {
+  const b32 = (text) => {
+    let bits = "";
+    for (const b of Buffer.from(text)) bits += b.toString(2).padStart(8, "0");
+    return bits.match(/.{1,5}/g).map((five) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[parseInt(five.padEnd(5, "0"), 2)]).join("");
+  };
+  const seed = "1234567890".repeat(7);
+  const url = (algorithm, length) => `otpauth://totp/x?secret=${b32(seed.slice(0, length))}&algorithm=${algorithm}&digits=8&period=30`;
+  const table = [[59, "94287082", "46119246", "90693936"], [1111111109, "07081804", "68084774", "25091201"], [20000000000, "65353130", "77737706", "47863826"]];
+  for (const [seconds, ...expected] of table) {
+    assert.deepEqual([["SHA1", 20], ["SHA256", 32], ["SHA512", 64]].map(([a, n]) => totp.code(url(a, n), seconds * 1000).value), expected);
+  }
+  assert.deepEqual(totp.code(KEY.toLowerCase().replace(/(.{4})/g, "$1 "), 59000).left, 1);
+  for (const bad of ["", "corta", "otpauth://hotp/x?secret=" + KEY, `otpauth://totp/x?secret=${KEY}&digits=99`, `otpauth://totp/x?secret=${KEY}&period=0`]) assert.equal(totp.parse(bad), null, bad);
+});
+
+test("el código sale en su acceso, y ningún agente ve ni cambia su clave", async (t) => {
+  const { page, ask, clock, copied } = open(t);
+  await page("skipPin");
+  assert.match((await page("save", { form: login({ code: "no es" }) })).problem, /no es válida/);
+  const { id } = await page("save", { form: login({ code: KEY, policy: "ask" }) });
+  const state = await page("state", { id });
+  assert.ok(!JSON.stringify(state).includes(KEY));
+  assert.equal(state.detail.fields[2].role, "code");
+  const now = await page("code", { id });
+  assert.deepEqual(now, totp.code(KEY, clock.time));
+  await page("copyCode", { id });
+  assert.deepEqual(copied, [[now.value, 20]]);
+  assert.ok(!JSON.stringify(await ask("list")).includes("TOTP"));
+  const env = await ask("run", { name: "Banco", command: process.execPath, args: ["-e", "console.log(process.env.TOTP===undefined, !!process.env.PASSWORD)"] });
+  assert.equal(env.stdout.trim(), "true true");
+  await assert.rejects(ask("run", { name: "Banco", command: process.execPath, args: nothing, fields: ["TOTP"] }), /no field TOTP/);
+  await assert.rejects(ask("update", { name: "Banco", set: [{ name: "TOTP", type: "totp", value: KEY }] }), /belongs to the person/);
+  await assert.rejects(ask("generate", { name: "Banco", field: "TOTP" }), /belongs to the person/);
+  await ask("revoke", { name: "Banco" });
+  assert.equal((await page("form", { id })).code, KEY);
+  await page("save", { form: { ...(await page("form", { id })), code: "" } });
+  await assert.rejects(page("code", { id }), /ya no está/);
+});
+
+test("la clave de códigos que la 0.3.0 guardó como campo propio pasa a ser la de su acceso", async (t) => {
+  const { folder, page } = open(t);
+  await page("skipPin");
+  const { id } = await page("save", { form: login({ custom: [{ label: "Clave de los códigos de un solo uso", value: KEY, secret: true }] }) });
+  const again = open(t, undefined, { folder });
+  assert.equal((await again.page("code", { id })).value.length, 6);
+  const form = await again.page("form", { id });
+  assert.deepEqual([form.code, form.custom], [KEY, []]);
+});
+
+test("al cambiar una contraseña la de antes queda guardada, hasta el límite, y se puede volver a ella", async (t) => {
+  const { page, clock, folder } = open(t);
+  await page("skipPin");
+  const { id } = await page("save", { form: login({ secret: "clave-0" }) });
+  const change = async (secret) => { clock.time += DAY; await page("save", { form: { ...(await page("form", { id })), secret } }); };
+  const previous = async () => (await page("state", { id })).detail.previous;
+  const values = async () => Promise.all((await previous()).map(async (p) => (await page("reveal", { id, previous: p })).value));
+  await change("clave-0");
+  assert.deepEqual(await previous(), []);
+  for (let n = 1; n <= 7; n++) await change(`clave-${n}`);
+  assert.deepEqual(await values(), ["clave-6", "clave-5", "clave-4", "clave-3", "clave-2"]);
+  assert.ok(!JSON.stringify(await page("state", { id })).includes("clave-6"));
+
+  const [, second] = await previous();
+  await page("goBack", { id, previous: second });
+  assert.equal((await page("reveal", { id, field: "PASSWORD" })).value, "clave-5");
+  assert.deepEqual(await values(), ["clave-7", "clave-6", "clave-4", "clave-3", "clave-2"]);
+  await assert.rejects(page("goBack", { id, previous: second }), /ya no está/);
+
+  assert.deepEqual(await page("losing", { name: "keep", value: 3 }), { count: 2 });
+  await page("setting", { name: "keep", value: 3 });
+  await page("setting", { name: "keep", value: 10 });
+  assert.equal((await previous()).length, 3);
+  await page("setting", { name: "keep", value: 0 });
+  await change("otra");
+  assert.deepEqual(await previous(), []);
+  assert.deepEqual(inFiles(folder, "clave-"), []);
+});
+
+test("si un agente cambia una clave, la de antes queda y la isla lo dice; lo revocado no se guarda", async (t) => {
+  const { page, ask, asked } = open(t);
+  await page("skipPin");
+  const { id } = await page("save", { form: api({ secret: "primera", custom: [{ label: "OTRO", value: "x", secret: true }] }) });
+  await ask("generate", { name: "OPENAI", field: "API_KEY" });
+  assert.match(asked.at(-1).text, /queda entre las anteriores/);
+  await ask("generate", { name: "OPENAI", field: "OTRO" });
+  assert.match(asked.at(-1).text, /se pierde/);
+  await ask("revoke", { name: "OPENAI", fields: ["API_KEY"] });
+  assert.match(asked.at(-1).text, /se pierde/);
+  const { previous } = (await page("state", { id })).detail;
+  assert.equal(previous.length, 1);
+  assert.equal((await page("reveal", { id, previous: previous[0] })).value, "primera");
+});
+
+test("salud junta lo repetido, lo débil, lo viejo, lo que toca cambiar y lo que vence", async (t) => {
+  const { page, clock } = open(t);
+  await page("skipPin");
+  const strong = "Tg7#kMv2!qLx9PzR@w4N";
+  await page("save", { form: login({ title: "Bien", secret: strong }) });
+  await page("save", { form: login({ title: "Uno", secret: "verano2019" }) });
+  await page("save", { form: login({ title: "Dos", secret: "verano2019", remind: 90 }) });
+  await page("save", { form: api({ title: "Vence", expires: new Date(clock.time + 9 * DAY).toISOString().slice(0, 10) }) });
+  const basura = await page("save", { form: login({ title: "Basura", secret: "verano2019" }) });
+  await page("trash", { id: basura.id });
+  const health = async () => (await page("state")).health.map((h) => [h.title, Object.keys(h.why), h.why.same?.titles]);
+  assert.deepEqual(await health(), [["Vence", ["days"], undefined], ["Dos", ["same", "weak"], ["Uno"]], ["Uno", ["same", "weak"], ["Dos"]]]);
+  clock.time += 100 * DAY;
+  assert.deepEqual((await health()).map(([title, why]) => [title, why.join()]), [["Vence", "days"], ["Dos", "due,same,weak"], ["Uno", "same,weak"]]);
+  clock.time += 300 * DAY;
+  assert.deepEqual((await health()).find(([title]) => title === "Bien")[1], ["old"]);
+  assert.ok(!JSON.stringify(await page("state")).includes("verano2019"));
+});
+
+test("el historial guarda 500 usos y los días elegidos, y se ve de 10 en 10", async (t) => {
+  const { folder, page, broker, clock } = open(t);
+  await page("skipPin");
+  const { id } = await page("save", { form: api() });
+  const use = (more) => broker.log.write({ id, client: "Codex", action: "http", entry: "OPENAI", what: "api.example.com", result: "ok", ...more });
+  for (let i = 0; i < 23; i++) use();
+  use({ id: null, client: "Claude Code", entry: "OTRA" });
+  const log = async (more = {}) => (await page("state", { log: { page: 0, client: "", entry: "", ...more } })).log;
+  const first = await log();
+  assert.deepEqual([first.all, first.total, first.last, first.uses.length, first.uses[0].title, first.uses[1].title], [24, 24, 2, 10, "OTRA", "OPENAI"]);
+  assert.deepEqual(first.clients, ["Claude Code", "Codex"]);
+  const last = await log({ page: 99, client: "Codex", entry: id });
+  assert.deepEqual([last.page, last.from, last.uses.length, last.total], [2, 20, 3, 23]);
+  assert.equal((await log({ entry: "name:otra" })).total, 1);
+  assert.equal((await page("state")).log, undefined);
+
+  clock.time += 40 * DAY;
+  use();
+  assert.deepEqual(await page("losing", { name: "days", value: 30 }), { count: 24 });
+  await page("setting", { name: "days", value: 30 });
+  assert.equal((await log()).all, 1);
+  for (let i = 0; i < 510; i++) use();
+  assert.equal((await log()).all, 500);
+  const lines = () => fs.readFileSync(path.join(folder, "registro-uso.jsonl"), "utf8").split("\n").filter(Boolean);
+  assert.equal(lines().length, 500);
+  clock.time += 31 * DAY;
+  assert.equal((await log()).all, 0);
+  use();
+  await page("clearHistory");
+  assert.equal(lines().length, 0);
+});
+
+test("el registro de la versión anterior, partido en dos y con una línea cortada, se junta y se recorta", async (t) => {
+  const { folder, page, clock } = open(t);
+  const line = (n, client) => JSON.stringify({ time: new Date(clock.time - n * DAY).toISOString(), client, action: "run", entry: "A", result: "ok" });
+  const file = path.join(folder, "registro-uso.jsonl");
+  fs.writeFileSync(`${file}.1`, `${line(200, "Viejo")}\n${line(20, "Codex")}\n`);
+  fs.writeFileSync(file, `${line(3, "Claude Code")}\n{"time":"20`);
+  await page("skipPin");
+  const { log } = await page("state", { log: {} });
+  assert.deepEqual(log.uses.map((u) => u.client), ["Claude Code", "Codex"]);
+  assert.ok(!fs.existsSync(`${file}.1`));
+  assert.ok(!fs.readFileSync(file, "utf8").includes("Viejo"));
+});
+
+test("un respaldo lleva todo a otra Bóveda, y sin la frase o el PIN no sale ni se abre", async (t) => {
+  const { folder, page, ask, browsed } = await withPin(t);
+  const personal = (await page("addFolder", { name: "Personal" })).id;
+  const bank = await page("save", { form: login({ folder: personal, code: KEY, remind: 180, custom: [{ label: "Pista", value: "azul", secret: true }] }) });
+  await page("save", { form: { ...(await page("form", { id: bank.id })), secret: "nueva" } });
+  await page("favorite", { id: bank.id, on: true });
+  await page("save", { form: api({ policy: "ask", expires: "2027-06-30" }) });
+  const old = await page("save", { form: login({ title: "Foro" }) });
+  await page("trash", { id: old.id });
+
+  const phrase = "una frase bien larga";
+  await assert.rejects(page("exportDo", { pin: PIN, phrase: "corta" }), /12 caracteres/);
+  assert.equal((await page("exportDo", { pin: "000000", phrase })).ok, false);
+  const made = await page("exportDo", { pin: PIN, phrase });
+  assert.deepEqual([made.count, made.trash], [3, true]);
+  assert.match(made.name, /^boveda-2027-01-15\.keyward$/);
+  assert.match((await page("exportDo", { pin: PIN, phrase })).name, /-2\.keyward$/);
+  await page("exportShow");
+  assert.match(browsed[0], /-2\.keyward$/);
+  const file = path.join(folder, made.name);
+  for (const text of [SECRET, KEY, "Banco", "Personal"]) assert.ok(!fs.readFileSync(file).includes(text));
+
+  const other = open(t, () => ({ files: [file] }));
+  await other.page("skipPin");
+  await other.page("addFolder", { name: "personal" });
+  await other.page("importPick", { kind: "own" });
+  assert.equal((await other.page("importOpen", { phrase: "otra frase larga" })).ok, false);
+  assert.deepEqual(await other.page("importOpen", { phrase }), { ok: true, step: "ready", from: "own", total: 3, present: 0, folders: 1 });
+  assert.deepEqual(await other.page("importDo"), { added: 3, failed: 0 });
+  const { entries, folders } = await other.page("state");
+  assert.equal(folders.length, 1);
+  const here = entries.find((e) => e.title === "Banco");
+  assert.deepEqual([here.favorite, here.folder, entries.find((e) => e.title === "Foro").trash], [true, folders[0].id, 30]);
+  const form = await other.page("form", { id: here.id });
+  assert.deepEqual([form.secret, form.code, form.remind, form.custom[0].value], ["nueva", KEY, 180, "azul"]);
+  const [p] = (await other.page("state", { id: here.id })).detail.previous;
+  assert.equal((await other.page("reveal", { id: here.id, previous: p })).value, SECRET);
+  assert.deepEqual((await other.ask("list")).entries.map((e) => [e.name, e.policy, e.expires.slice(0, 10)]), [["OPENAI", "ask", "2027-06-30"]]);
+  await other.page("importPick", { kind: "own" });
+  assert.equal((await other.page("importOpen", { phrase })).present, 3);
+  assert.equal((await ask("list")).entries.length, 1);
+});
+
+test("de un respaldo con datos que no valen entra solo lo que vale", async (t) => {
+  const { folder, page, ask } = open(t, () => ({ files: [path.join(folder, "raro.keyward")] }));
+  await page("skipPin");
+  const good = { kind: "api", title: "Buena", name: "Buena", policy: "ask", hosts: [], fields: { A: { type: "text", value: "1" } }, previous: [{ value: 5 }, null, { value: "v", retired: "ayer" }] };
+  const bad = [{ ...good, title: "X", fields: { "a b": { type: "text", value: "1" } } }, { ...good, title: "Y", hosts: ["a\nb"] }, { ...good, title: "Z", kind: "otro" }, { ...good, title: "W", fields: { A: { type: "constructor", value: "1" } } }];
+  fs.writeFileSync(path.join(folder, "raro.keyward"), await lib("lib/backup.js").seal("una frase bien larga", { schema: 1, folders: [{ id: "x", name: "" }, null], entries: [good, ...bad] }));
+  await page("importPick", { kind: "own" });
+  await page("importOpen", { phrase: "una frase bien larga" });
+  assert.deepEqual(await page("importDo"), { added: 1, failed: 4 });
+  assert.deepEqual((await ask("list")).entries.map((e) => e.name), ["Buena"]);
+});
+
+/** Un Windows Hello de mentira: firma siempre igual, y solo con la clave que creó. */
+function fakeHello() {
+  const { Hello, HelloError } = lib("lib/hello.js");
+  const keys = new Map();
+  const fake = { keys, cancel: false };
+  fake.hello = new Hello(async (order, name, text) => {
+    if (order === "available") return "";
+    if (order === "remove") return void keys.delete(name);
+    if (fake.cancel) throw new HelloError("UserCanceled");
+    if (order === "create") keys.set(name, crypto.randomBytes(32));
+    if (!keys.has(name)) throw new HelloError("NotFound");
+    return crypto.createHmac("sha256", keys.get(name)).update(text).digest("base64");
+  }, "win32");
+  return fake;
+}
+
+test("Windows Hello abre la Bóveda, y sin su firma no", async (t) => {
+  const fake = fakeHello();
+  await fake.hello.check();
+  const { folder, page, codes } = await withPin(t, undefined, { hello: fake.hello });
+  const { id } = await page("save", { form: login() });
+  assert.deepEqual((await page("state")).hello, { on: false, can: true });
+  assert.equal((await page("hello", { on: true, pin: "000000" })).ok, false);
+  fake.cancel = true;
+  assert.deepEqual(await page("hello", { on: true, pin: PIN }), { ok: true, cancelled: true });
+  assert.equal((await page("state")).hello.on, false);
+  fake.cancel = false;
+  await page("hello", { on: true, pin: PIN });
+
+  const again = open(t, undefined, { folder, hello: fake.hello });
+  assert.deepEqual([(await again.page("state")).gate, (await again.page("state")).hello.on], ["locked", true]);
+  fake.cancel = true;
+  assert.deepEqual(await again.page("helloUnlock"), { ok: false });
+  fake.cancel = false;
+  assert.equal((await again.page("helloUnlock")).ok, true);
+  assert.equal((await again.page("reveal", { id, field: "PASSWORD" })).value, SECRET);
+
+  // Con otro PIN sigue sirviendo; con otra clave de Windows, o sin ninguna, no.
+  await again.page("changePin", { pin: PIN, next: "nuevo-pin-9" });
+  await again.page("lock");
+  const [name, key] = [...fake.keys][0];
+  fake.keys.set(name, crypto.randomBytes(32));
+  assert.match((await again.page("helloUnlock")).problem, /cambió/);
+  assert.equal((await again.page("state")).gate, "locked");
+  fake.keys.clear();
+  await assert.rejects(again.page("helloUnlock"), /no respondió/);
+  fake.keys.set(name, key);
+  assert.equal((await again.page("helloUnlock")).ok, true);
+  await again.page("hello", { on: false });
+  assert.equal(fake.keys.size, 0);
+  await again.page("lock");
+  await assert.rejects(again.page("helloUnlock"), /apagado/);
+  assert.equal((await again.page("recover", { code: codes[0] })).ok, true);
+});
+
+test("quitar el PIN también quita Windows Hello", async (t) => {
+  const fake = fakeHello();
+  const { folder, page } = await withPin(t, undefined, { hello: fake.hello });
+  await page("hello", { on: true, pin: PIN });
+  await page("offPin", { pin: PIN });
+  assert.equal(fake.keys.size, 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(folder, "boveda.json"), "utf8")).hello, null);
+});
+
+test("un pedido con nombres raros o repetidos no borra nada sin permiso", async (t) => {
+  const { page, ask, asked } = open(t);
+  await page("skipPin");
+  const { id } = await page("save", { form: login({ code: KEY, policy: "ask" }) });
+  const before = await page("form", { id });
+  for (const remove of [[["TOTP"]], [["PASSWORD"]], [{ toString: () => "PASSWORD" }], [null], ["PASSWORD", "PASSWORD"]]) await assert.rejects(ask("update", { name: "Banco", remove }), /field name|twice/);
+  await assert.rejects(ask("update", { name: "Banco", remove: ["PASSWORD"], set: [{ name: "PASSWORD", value: "n" }] }), /twice/);
+  await assert.rejects(ask("update", { name: "Banco", set: [{ name: "PASSWORD", value: "" }, { name: "PASSWORD", value: "n" }] }), /twice/);
+  await assert.rejects(ask("revoke", { name: "Banco", fields: [["PASSWORD"]] }), /field name/);
+  assert.equal(asked.length, 0);
+  assert.deepEqual(await page("form", { id }), before);
+});
+
+test("volver a una anterior solo toca su propio campo", async (t) => {
+  const { page, ask } = open(t);
+  await page("skipPin");
+  const { id } = await page("save", { form: api({ secret: "primera", custom: [{ label: "OTRO", value: "x", secret: true }] }) });
+  await ask("generate", { name: "OPENAI", field: "API_KEY" });
+  // Al cambiarle el nombre a la variable, sus anteriores van con ella.
+  await page("save", { form: { ...(await page("form", { id })), variable: "CLAVE" } });
+  let [old] = (await page("state", { id })).detail.previous;
+  await page("goBack", { id, previous: old });
+  assert.equal((await page("reveal", { id, field: "CLAVE" })).value, "primera");
+  await ask("update", { name: "OPENAI", remove: ["CLAVE"] });
+  [old] = (await page("state", { id })).detail.previous;
+  await assert.rejects(page("goBack", { id, previous: old }), /Su campo ya no está/);
+  assert.equal((await page("state", { id })).detail.previous.length, 1);
+  assert.equal((await page("reveal", { id, field: "OTRO" })).value, "x");
+});
+
+test("al volver a una anterior débil, su fortaleza y Salud lo dicen", async (t) => {
+  const { page } = open(t);
+  await page("skipPin");
+  const { id } = await page("save", { form: login({ secret: "123456" }) });
+  await page("save", { form: { ...(await page("form", { id })), secret: "Tg7#kMv2!qLx9PzR@w4N" } });
+  assert.equal((await page("state", { id })).health.length, 0);
+  await page("goBack", { id, previous: (await page("state", { id })).detail.previous[0] });
+  assert.equal((await page("state", { id })).health[0].why.weak, true);
+});
+
+test("un agente que falla muchas veces no saca del historial lo que sí hizo", async (t) => {
+  const { page, ask } = open(t);
+  await page("skipPin");
+  await page("save", { form: api() });
+  await ask("run", { name: "OPENAI", command: process.execPath, args: nothing });
+  for (let i = 0; i < 520; i++) await ask("revoke", { name: `NO-${i}` }).catch(() => {});
+  const { log } = await page("state", { log: { page: 99 } });
+  assert.equal(log.all, 101);
+  assert.equal(log.uses.at(-1).action, "run");
+});
+
+test("si no se puede recortar el historial, lo que hizo el agente no sale como fallido", async (t) => {
+  const { broker, ask, page } = open(t);
+  await page("skipPin");
+  for (let i = 0; i < 500; i++) broker.log.write({ client: "Codex", action: "http", result: "ok" });
+  const real = fs.renameSync;
+  t.after(() => { fs.renameSync = real; });
+  fs.renameSync = (from, to) => { if (/registro/.test(to)) throw Object.assign(new Error("busy"), { code: "EPERM" }); real(from, to); };
+  assert.equal((await ask("create", { name: "NUEVA" })).created, "NUEVA");
+});
+
+test("recuperar con un código no borra historial ni anteriores por volver a los límites de entrada", async (t) => {
+  const { folder, page, codes } = await withPin(t);
+  await page("setting", { name: "days", value: 365 });
+  await page("setting", { name: "keep", value: 10 });
+  const second = open(t, undefined, { folder, store: { ...keystore, unprotect: () => { throw new Error("no key"); } } });
+  await second.page("state");
+  await second.page("recover", { code: codes[0] });
+  await second.page("createPin", { pin: PIN });
+  const { settings } = await second.page("state");
+  assert.deepEqual([settings.days, settings.keep], [365, 10]);
+});
+
+test("un respaldo con una entrada sin nombre o con tipos raros no rompe la lista", async (t) => {
+  const { folder, page, ask } = open(t, () => ({ files: [path.join(folder, "raro.keyward")] }));
+  await page("skipPin");
+  const base = { kind: "login", policy: "ask", hosts: [] };
+  const entries = [{ ...base, title: "Sin nombre", fields: { A: { type: "text", value: "1" } } }, { ...base, title: "Tipo", name: "Tipo", fields: { TOTP: { type: ["totp"], value: KEY } } }];
+  fs.writeFileSync(path.join(folder, "raro.keyward"), await lib("lib/backup.js").seal("una frase bien larga", { schema: 1, folders: [], entries }));
+  await page("importPick", { kind: "own" });
+  await page("importOpen", { phrase: "una frase bien larga" });
+  assert.deepEqual(await page("importDo"), { added: 1, failed: 1 });
+  assert.deepEqual((await ask("list")).entries.map((e) => e.name), ["Sin-nombre"]);
+});
+
+test("Windows Hello abre aunque un agente esté probando el PIN a la vez", async (t) => {
+  const fake = fakeHello();
+  const { page, broker } = await withPin(t, undefined, { hello: fake.hello });
+  await page("hello", { on: true, pin: PIN });
+  await page("lock");
+  const agent = broker.permits.check(PIN, false);
+  const [, opened] = await Promise.all([agent, page("helloUnlock")]);
+  assert.equal(opened.ok, true);
+  assert.equal((await page("state")).gate, null);
 });

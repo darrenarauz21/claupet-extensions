@@ -12,15 +12,17 @@ const http = require("./lib/http");
 const keystore = require("./lib/keystore");
 const sign = require("./lib/sign");
 const { open } = require("./lib/browse");
+const files = require("./lib/files");
 const { connect } = require("./lib/host");
 const { Clipboard } = require("./lib/clipboard");
+const { Hello } = require("./lib/hello");
 const { masker } = require("./lib/mask");
 const { Permits, Declined, ISLAND, clip, plain, quote } = require("./lib/permits");
 const { KINDS, probe } = require("./lib/probes");
 const { Screen } = require("./lib/screen");
 const runner = require("./lib/run");
 const { UsageLog } = require("./lib/usage-log");
-const { Vault, VaultError, TYPES } = require("./lib/vault");
+const { Vault, VaultError, TYPES, SETTINGS } = require("./lib/vault");
 
 // Lo más que se lee de un archivo que nombra un agente: un .env o un campo file.
 const MAX_FILE_BYTES = TYPES.file;
@@ -51,12 +53,15 @@ function decoded(text) {
 const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 
 class Broker {
-  constructor({ folder, keystore: store, host, language = "es", now = () => new Date(), sleep, clipboard = new Clipboard(), browse = open }) {
+  constructor({ folder, keystore: store, host, language = "es", now = () => new Date(), sleep, clipboard = new Clipboard(), browse = open, hello = new Hello(), places = files }) {
     this.folder = folder;
     this.keystore = store;
     this.host = host;
     this.now = now;
-    this.log = new UsageLog(folder, now);
+    // Mientras la bóveda no se abrió no se sabe cuántos días eligió la persona: se guarda lo más que se puede.
+    this.log = new UsageLog(folder, now, () => this.opened?.settings.days ?? Math.max(...SETTINGS.days));
+    this.hello = hello;
+    this.places = places;
     this.sessions = [];
     // Las conexiones de los agentes, cada una con lo que la persona le permitió.
     this.links = new Set();
@@ -239,25 +244,29 @@ class Broker {
 
   /**
    * Le pregunta a la persona si deja cambiar o quitar valores que ya estaban. `fields` los dice de nuevo cada vez: mientras
-   * ella contesta puede llenar otro. `agreed`: lo que ya permitió en este pedido.
+   * ella contesta puede llenar otro. `agreed`: lo que ya permitió en este pedido. `kept`: si el valor de un campo queda
+   * entre los anteriores.
    */
-  async allowReplace(session, entry, fields, agreed = new Set()) {
+  async allowReplace(session, entry, fields, agreed = new Set(), kept = () => false) {
     for (;;) {
       const fresh = fields().filter((f) => !agreed.has(f));
       if (!fresh.length) return agreed;
       await this.permits.decide(session, this.wants(session, "cambiar", "change", entry),
-        this.say(`Va a reemplazar o quitar: ${fresh.join(", ")}. Lo que hay ahora se pierde.`,
-          `It will replace or remove: ${fresh.join(", ")}. What is there now is lost.`));
+        fresh.every(kept)
+          ? this.say(`Va a reemplazar: ${fresh.join(", ")}. Lo que hay ahora queda entre las anteriores.`,
+            `It will replace: ${fresh.join(", ")}. What is there now is kept among the previous ones.`)
+          : this.say(`Va a reemplazar o quitar: ${fresh.join(", ")}. Lo que hay ahora se pierde.`,
+            `It will replace or remove: ${fresh.join(", ")}. What is there now is lost.`));
       for (const f of fresh) agreed.add(f);
     }
   }
 
   /** El permiso para cambiar una entrada: lo que se pierde, lo que se amplía y el PIN, si a la sesión le falta. */
-  async allowChange(session, name, fields, wider = () => {}) {
-    const agreed = await this.allowReplace(session, name, fields);
+  async allowChange(session, name, fields, wider = () => {}, kept = () => false) {
+    const agreed = await this.allowReplace(session, name, fields, new Set(), kept);
     await wider();
     await this.enter(session, "cambiar", "change", name);
-    await this.allowReplace(session, name, fields, agreed);
+    await this.allowReplace(session, name, fields, agreed, kept);
   }
 
   /**
@@ -291,13 +300,13 @@ class Broker {
   usable(name) {
     const entry = this.vault().entry(name);
     if (this.vault().expired(entry)) throw new VaultError(`The entry "${entry.name}" expired on ${entry.expires.slice(0, 10)}. Ask the person to renew it.`);
-    return entry;
+    return this.vault().forAgents(entry);
   }
 
   /** Con el permiso dado, la entrada con sus valores: si mientras tanto venció o es otra, no se usa. */
   permitted(stub) {
     this.usable(stub.name);
-    return this.vault().opened(stub.name, stub.id);
+    return this.vault().forAgents(this.vault().opened(stub.name, stub.id));
   }
 
   /** Lo que tapa en una respuesta o una salida los valores de la entrada. */
@@ -348,7 +357,8 @@ class Broker {
     const remove = params.remove ?? [];
     const entry = vault.entry(params.name);
     vault.checkTerms(params);
-    await this.allowChange(session, entry.name, () => vault.replaced(params.name, set, remove), () => this.allowWider(session, entry, params));
+    await this.allowChange(session, entry.name, () => vault.replaced(params.name, set, remove), () => this.allowWider(session, entry, params),
+      (field) => vault.keeps(params.name, field) && set.some((f) => f.name === field && f.value));
     vault.opened(params.name, entry.id);
     const updated = vault.update(params.name, { ...params, set, remove });
     vault.save();
@@ -360,7 +370,7 @@ class Broker {
     vault.checkField(params.field);
     if (!["password", "token"].includes(params.kind ?? "password")) throw new VaultError("kind must be password or token.");
     if (!vault.find(params.name)) vault.checkNew(params.name);
-    await this.allowChange(session, params.name, () => vault.replaced(params.name, [{ name: params.field }]));
+    await this.allowChange(session, params.name, () => vault.replaced(params.name, [{ name: params.field }]), undefined, (field) => vault.keeps(params.name, field));
     let made;
     try {
       made = params.kind === "token" ? generate.token(params) : generate.password(params);
@@ -537,7 +547,7 @@ class Broker {
   async revoke(params, session) {
     const vault = this.vault();
     const entry = vault.entry(params.name);
-    const fields = params.fields ?? Object.keys(entry.fields).filter((f) => entry.fields[f].value !== "");
+    const fields = params.fields ?? Object.entries(vault.forAgents(entry).fields).filter(([, f]) => f.value !== "").map(([name]) => name);
     if (!Array.isArray(fields) || !fields.length) throw new VaultError("There is nothing to revoke.");
     const set = fields.map((name) => ({ name, value: "" }));
     await this.allowChange(session, entry.name, () => vault.replaced(params.name, set));
@@ -567,6 +577,7 @@ class Broker {
 
   async noticeExpiry() {
     const soon = this.vault().expiring(EXPIRY.days);
+    this.log.prune();
     if (!soon.length) return;
     const names = soon.map((e) => `${e.name} (${e.expires.slice(0, 10)})`).join(", ");
     await this.host.call("notice/show", {
@@ -578,7 +589,7 @@ class Broker {
   /** Lo que contesta /boveda: cuántas entradas hay y los últimos usos. */
   status() {
     const count = this.vault().count;
-    const lines = this.log.recent(RECENT_IN_STATUS).map((r) =>
+    const lines = this.log.all().slice(0, RECENT_IN_STATUS).map((r) =>
       `${new Date(r.time).toLocaleString(this.say("es", "en"))} · ${r.client} · ${r.action} ${r.entry ?? ""} · ${r.result}`);
     const head = count === 1 ? this.say("La Bóveda tiene 1 entrada.", "The vault has 1 entry.") : this.say(`La Bóveda tiene ${count} entradas.`, `The vault has ${count} entries.`);
     return { reply: lines.length ? `${head}\n${this.say("Últimos usos:", "Last uses:")}\n${lines.join("\n")}` : head };
@@ -598,6 +609,7 @@ function main() {
       await broker.start();
       broker.watchExpiry();
       broker.watchUse();
+      broker.hello.check().catch((e) => console.error(`hello: ${e.message}`));
       host.call("sessions/list", {}).then((list) => { broker.sessions = list; }, (e) => console.error(`sessions/list: ${e.message}`));
       return {};
     },

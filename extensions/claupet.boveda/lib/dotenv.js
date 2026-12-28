@@ -39,7 +39,9 @@ function typeOf(value) {
 }
 
 /** Agrupa las variables: [{name, fields: [{name, type, value}]}]. */
-function group(vars) {
+function group(all) {
+  // Si una variable se repite, vale la última.
+  const vars = [...new Map(all.map((v) => [v.name, v])).values()];
   const count = new Map();
   for (const v of vars) count.set(prefixOf(v.name), (count.get(prefixOf(v.name)) ?? 0) + 1);
   const entries = new Map();
