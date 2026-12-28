@@ -10,7 +10,7 @@
   "author": "Claupet",
   "license": "MIT",
   "homepage": "https://github.com/darrenarauz21/claupet-extensions/tree/main/extensions/claupet.boveda",
-  "claupet": ">=2.8.3",
+  "claupet": ">=2.8.6",
   "provides": ["skill", "mcp"],
   "runtime": { "type": "process", "program": "node", "args": ["{package}/broker.js"] },
   "commands": [

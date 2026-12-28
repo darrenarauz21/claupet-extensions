@@ -5,7 +5,7 @@ CLI, Copilot CLI y OpenCode pueden usar las que usted permita, pero ninguna herr
 
 ## Lo que hace usted
 
-En el box Extensiones de Claupet Console (2.8.5 o más nuevo):
+En el box Extensiones de Claupet Console (2.8.6 o más nuevo):
 
 - **Ver y copiar.** Todo lo secreto sale oculto. Lo que se ve se vuelve a ocultar solo, y lo que se copia se borra del
   portapapeles a los segundos. En Windows, lo copiado no entra en el historial (Win+V) ni en el portapapeles en la nube.
@@ -75,7 +75,7 @@ dependencias. El generador, la fortaleza y el formato del cifrado vienen de Keyw
 Your passwords, API keys and secure notes, encrypted on your computer. You see and copy them; agents may use the ones you
 allow, but no tool ever returns a value.
 
-**You**, in Claupet Console (2.8.5 or newer): reveal and copy secrets (they hide again, and the clipboard is cleared after a
+**You**, in Claupet Console (2.8.6 or newer): reveal and copy secrets (they hide again, and the clipboard is cleared after a
 few seconds and kept out of the Windows history), three kinds of entries (login, API key, secure note) with folders,
 favorites, notes and your own fields, search, a password generator, a 30-day trash, and import from a Keyward backup
 (`.klbk`, without its folders) or a `.env`. A PIN or password is optional: it is asked to open the vault, which locks itself
