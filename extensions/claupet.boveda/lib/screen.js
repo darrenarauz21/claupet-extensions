@@ -2,23 +2,29 @@
 // Lo que pide la pantalla de la Bóveda (ui/index.html) dentro de Claupet Console. Del otro lado está la persona, no un
 // agente: lo que cambia aquí no pregunta en la isla, y es el único lugar por donde sale un valor (reveal, form y las
 // copias), siempre porque ella lo pidió y con la bóveda abierta.
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const backup = require("./backup");
 const browse = require("./browse");
 const dotenv = require("./dotenv");
 const generate = require("./generate");
 const keyward = require("./keyward");
 const lock = require("./lock");
-const { Vault, VaultError, FolderTaken, TYPES, SETTINGS, FILE, labelOf, expiryTime } = require("./vault");
+const totp = require("./totp");
+const { HelloError } = require("./hello");
+const { Vault, VaultError, FolderTaken, TYPES, SETTINGS, FILE, CODE, hasCode, labelOf, expiryTime } = require("./vault");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
-// Desde cuándo se avisa que vence, cuántos usos se muestran y en cuántos del registro se buscan.
+// Desde cuándo se avisa que vence, y cuántos usos se muestran en una entrada y en cada página del historial.
 const EXPIRY_DAYS = 14;
-const USES = { shown: 8, read: 2000 };
+const USES = { shown: 3, page: 10 };
+// Salud: desde cuántos días sin cambiar se avisa, qué fortaleza es poca y cuántas entradas se nombran si se repite.
+const HEALTH = { oldDays: 365, weak: ["very-weak", "weak"], named: 3 };
 // Lo que la página pregunta sola, sin que la persona haga nada: no cuenta como uso.
-const QUIET = ["state"];
-const METHODS = ["state", "touch", "retry", "startOver", "createPin", "skipPin", "unlock", "recover", "changePin", "verify", "offPin", "agentsPin",
+const QUIET = ["state", "code"];
+const METHODS = ["state", "code", "copyCode", "helloUnlock", "hello", "losing", "clearHistory", "goBack", "exportDo", "exportShow", "touch", "retry", "startOver", "createPin", "skipPin", "unlock", "recover", "changePin", "verify", "offPin", "agentsPin",
   "newCodes", "copyCodes", "codesSaved", "lock", "setting", "reveal", "copy", "wipe", "open", "form", "save", "favorite", "policy", "trash", "restore",
   "purge", "addFolder", "renameFolder", "removeFolder", "generate", "strength", "pickFile", "importPick", "importOpen", "importDo", "importCancel"];
 
@@ -36,6 +42,9 @@ class Screen {
     this.incoming = null;
     // El archivo está dañado: ni un código lo abre.
     this.damaged = false;
+    // El último respaldo que se guardó, y lo que se sabe de cada contraseña mientras no cambie.
+    this.exported = null;
+    this.levels = new WeakMap();
   }
 
   say(es, en) { return this.broker.say(es, en); }
@@ -132,6 +141,70 @@ class Screen {
 
   unlock({ pin }) { return this.tried(pin); }
 
+  /** Espera a la persona en una ventana del sistema sin que la bóveda se cierre sola. */
+  async during(work) {
+    this.waiting++;
+    try {
+      return await work();
+    } finally {
+      this.waiting--;
+      this.touched = this.clock;
+    }
+  }
+
+  /** Lo que contestó Windows Hello, o null si la persona lo cerró. */
+  async asked(work) {
+    try {
+      return await this.during(work);
+    } catch (e) {
+      if (!(e instanceof HelloError)) throw e;
+      if (e.cancelled) return null;
+      console.error(e.message);
+      throw new VaultError(this.say("Windows Hello no respondió. Use su PIN o contraseña.", "Windows Hello did not answer. Use your PIN or password."));
+    }
+  }
+
+  async helloUnlock() {
+    const { vault } = this;
+    const { hello } = vault;
+    if (!hello) throw new VaultError(this.say("Windows Hello está apagado.", "Windows Hello is off."));
+    const signature = await this.asked(() => this.broker.hello.sign(hello.name, hello.text));
+    if (!signature) return { ok: false };
+    let ok;
+    try {
+      // En fila con el PIN de los agentes: al terminar de probar uno, vuelve a cerrar lo que encontró cerrado.
+      ok = await this.broker.permits.serial(() => vault.admitHello(signature));
+    } catch (e) {
+      throw this.broken(e);
+    }
+    return ok ? { ok } : { ok, problem: this.say("Windows Hello cambió en este equipo. Use su PIN o contraseña.", "Windows Hello changed on this computer. Use your PIN or password.") };
+  }
+
+  /** Encenderlo pide el PIN de ahora y después a Windows; apagarlo, nada. */
+  async hello({ on, pin }) {
+    this.opened();
+    const { hello } = this.broker;
+    if (on !== true) {
+      const before = this.vault.hello;
+      this.vault.removeHello();
+      if (before) this.dropHello(before.name);
+      return { ok: true };
+    }
+    const answer = await this.tried(pin);
+    if (!answer.ok) return answer;
+    const name = `Claupet - ${crypto.randomBytes(8).toString("hex")}`;
+    const text = crypto.randomBytes(32).toString("base64");
+    const signature = await this.asked(() => hello.create(name, text));
+    if (!signature) return { ok: true, cancelled: true };
+    const before = this.vault.hello;
+    this.opened().setHello(name, text, signature);
+    if (before) this.dropHello(before.name);
+    return { ok: true };
+  }
+
+  /** Quita de Windows una clave que ya no se usa. Si no se puede, sola no abre nada. */
+  dropHello(name) { this.broker.hello.remove(name).catch((e) => console.error(e.message)); }
+
   verify({ pin }) {
     this.opened();
     return this.tried(pin);
@@ -177,7 +250,9 @@ class Screen {
     this.opened();
     const answer = await this.tried(pin);
     if (answer.ok) {
+      const { hello } = this.opened();
       this.opened().removePin();
+      if (hello) this.dropHello(hello.name);
       this.codes = null;
       this.forget();
     }
@@ -223,13 +298,21 @@ class Screen {
   setting({ name, value }) {
     if (!Object.hasOwn(SETTINGS, String(name))) throw new VaultError(`Unknown setting: ${name}`);
     this.opened().setSetting(name, value);
+    if (name === "days") this.broker.log.prune();
     return {};
+  }
+
+  /** Cuánto se borraría al bajar un límite: usos del historial o contraseñas anteriores. */
+  losing({ name, value }) {
+    this.opened();
+    if (!["days", "keep"].includes(name) || !SETTINGS[name].includes(value)) throw new VaultError(`Unknown setting: ${name}`);
+    return { count: name === "days" ? this.broker.log.older(value) : this.vault.overflow(value) };
   }
 
   // ── Lo que se ve ──
 
-  /** Todo lo que dibuja la página, sin ningún valor secreto. `id`: la entrada elegida. */
-  state({ id }) {
+  /** Todo lo que dibuja la página, sin ningún valor secreto. `id`: la entrada elegida. `log`: qué página del historial. */
+  state({ id, log }) {
     let vault;
     try {
       vault = this.vault;
@@ -239,7 +322,9 @@ class Screen {
     }
     const { permits } = this.broker;
     const gate = this.renewing ? "newpin" : vault.locked ? "locked" : this.codes ? "codes" : vault.settings.welcomed ? null : "first";
-    const base = { gate, wait: permits.wait, pin: vault.hasPin, settings: vault.settings };
+    const base = { gate, wait: permits.wait, pin: vault.hasPin, settings: vault.settings,
+      // Cerrada, si estaba encendido es que el equipo lo tiene.
+      hello: { on: vault.hello !== null && this.broker.hello.windows, can: this.broker.hello.ready } };
     if (gate) return { ...base, codes: gate === "codes" ? this.codes : [], some: vault.count > 0 };
     vault.emptyTrash();
     const entries = [...vault.entries.values()].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
@@ -247,8 +332,71 @@ class Screen {
     return {
       ...base, agents: vault.agentsPin, left: vault.codes, folders: vault.folders,
       entries: entries.map((e) => this.row(vault, e)),
-      detail: chosen ? this.detail(vault, chosen) : null,
+      detail: chosen ? this.detail(vault, chosen) : null, health: this.health(entries),
+      ...(log ? { log: this.history(vault, log) } : {}),
     };
+  }
+
+  // ── Salud ──
+
+  level(field) {
+    if (!this.levels.has(field)) this.levels.set(field, generate.strength(field.value).level);
+    return this.levels.get(field);
+  }
+
+  /** Lo que conviene mirar, una vez cada entrada y con sus motivos; lo que apura va primero. */
+  health(entries) {
+    const live = entries.filter((e) => !e.deleted);
+    const logins = live.map((e) => [e, e.kind === "login" ? e.fields[this.vault.mainOf(e)] : null]).filter(([, f]) => f && f.value !== "" && f.type !== "file");
+    const same = new Map();
+    for (const [e, f] of logins) same.set(f.value, [...(same.get(f.value) ?? []), e]);
+    const passwords = new Map(logins);
+    return live.map((e) => {
+      const why = {};
+      const days = this.daysLeft(e);
+      if (days !== null) why.days = days;
+      const field = passwords.get(e);
+      if (field) {
+        const age = (this.clock - Date.parse(field.updated)) / DAY_MS;
+        if (e.remind && age > e.remind) why.due = field.updated;
+        const others = same.get(field.value).filter((x) => x !== e).map((x) => x.title);
+        if (others.length) why.same = { titles: others.slice(0, HEALTH.named), more: Math.max(0, others.length - HEALTH.named) };
+        if (HEALTH.weak.includes(this.level(field))) why.weak = true;
+        if (!why.due && age > HEALTH.oldDays) why.old = field.updated;
+      }
+      const rank = ["days", "due", "same", "weak", "old"].findIndex((name) => why[name] !== undefined);
+      return { id: e.id, title: e.title, kind: e.kind, why, rank };
+    }).filter((x) => x.rank >= 0).sort((a, b) => a.rank - b.rank);
+  }
+
+  // ── Historial ──
+
+  /** Con qué se reconoce una entrada en el registro: su id o, en lo que se anotó sin él, su nombre. */
+  usedKey(u) { return u.id ?? (u.entry ? `name:${String(u.entry).toLowerCase()}` : null); }
+
+  use(u) { return { time: u.time, client: u.client, action: u.action, what: u.what ?? null, result: u.result }; }
+
+  /** Una página del historial, y con qué se puede filtrar. */
+  history(vault, { page, client, entry }) {
+    const all = this.broker.log.all();
+    const title = (u) => vault.entries.get(u.id)?.title ?? u.entry ?? "";
+    const entries = new Map();
+    for (const u of all) if (this.usedKey(u) && !entries.has(this.usedKey(u))) entries.set(this.usedKey(u), title(u));
+    const found = all.filter((u) => (!client || u.client === client) && (!entry || this.usedKey(u) === entry));
+    const last = Math.max(0, Math.ceil(found.length / USES.page) - 1);
+    const at = Math.min(last, Math.max(0, Number.isInteger(page) ? page : 0));
+    return {
+      all: all.length, total: found.length, page: at, last, from: at * USES.page,
+      uses: found.slice(at * USES.page, (at + 1) * USES.page).map((u) => ({ ...this.use(u), title: title(u) })),
+      clients: [...new Set(all.map((u) => u.client))].sort(),
+      entries: [...entries].map(([key, name]) => ({ key, name })).sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  }
+
+  clearHistory() {
+    this.opened();
+    this.broker.log.clear();
+    return {};
   }
 
   hasCodes() {
@@ -282,18 +430,20 @@ class Screen {
 
   detail(vault, e) {
     const main = vault.mainOf(e);
-    const role = (name) => (name === main ? "main" : e.kind === "login" && name === "USERNAME" ? "user" : e.kind === "login" && name === "URL" ? "site" : "own");
+    const role = (name) => (name === main ? "main" : e.kind === "login" && name === "USERNAME" ? "user" : name === CODE && hasCode(e) ? "code" : e.kind === "login" && name === "URL" ? "site" : "own");
     // La nota se lee al final; lo demás, en el orden de la maqueta.
-    const order = e.kind === "note" ? ["own", "main"] : ["user", "main", "site", "own"];
+    const order = e.kind === "note" ? ["own", "main"] : ["user", "main", "code", "site", "own"];
     const fields = Object.entries(e.fields).map(([name, f]) => ({
       name, label: labelOf(name, f), role: role(name), type: f.type, secret: f.secret, set: f.value !== "", updated: f.updated,
       ...(f.secret ? {} : { value: f.value }),
-      ...(e.kind === "login" && name === main && f.value ? { strength: generate.strength(f.value).level } : {}),
+      ...(e.kind === "login" && name === main && f.value ? { strength: this.level(f) } : {}),
     })).sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
-    const uses = this.broker.log.recent(USES.read)
-      .filter((u) => (u.id ? u.id === e.id : String(u.entry ?? "").toLowerCase() === e.name.toLowerCase())).slice(0, USES.shown)
-      .map((u) => ({ time: u.time, client: u.client, action: u.action, what: u.what ?? null, result: u.result }));
-    return { id: e.id, name: e.name, notes: e.description, policy: e.policy, hosts: e.hosts, fields, uses };
+    const uses = this.broker.log.all().filter((u) => (u.id ? u.id === e.id : String(u.entry ?? "").toLowerCase() === e.name.toLowerCase()));
+    return {
+      id: e.id, name: e.name, notes: e.description, policy: e.policy, hosts: e.hosts, fields, remind: e.kind === "login" ? e.remind : 0,
+      uses: uses.slice(0, USES.shown).map((u) => this.use(u)), usedKey: uses.length ? this.usedKey(uses[0]) : null,
+      previous: e.kind === "note" ? [] : e.previous.slice(0, vault.settings.keep).map((p, index) => ({ index, retired: p.retired })),
+    };
   }
 
   /** Un campo con valor, que no sea un archivo. */
@@ -304,12 +454,37 @@ class Screen {
     return field;
   }
 
-  reveal({ id, field }) { return { value: this.field(id, field).value }; }
+  /** Una contraseña anterior. `retired` confirma que sigue siendo la que se ve: mientras tanto pudo entrar otra. */
+  previous(id, { index, retired }) {
+    const old = this.entry(id).previous[index];
+    if (!old || old.retired !== retired) this.gone();
+    return old;
+  }
 
-  copy({ id, field }) {
-    const { value, secret } = this.field(id, field);
+  reveal({ id, field, previous }) { return { value: (previous ? this.previous(id, previous) : this.field(id, field)).value }; }
+
+  copy({ id, field, previous }) {
+    const { value, secret } = previous ? { ...this.previous(id, previous), secret: true } : this.field(id, field);
     return this.toClipboard(value, secret);
   }
+
+  goBack({ id, previous }) {
+    this.previous(id, previous);
+    try {
+      return this.change(id, (vault) => vault.goBack(id, previous.index));
+    } catch (e) {
+      throw e.about === "previous" ? new VaultError(this.say("Su campo ya no está en esta entrada. Puede copiarla.", "Its field is no longer in this entry. You can copy it.")) : e;
+    }
+  }
+
+  /** El código de verificación de ahora. */
+  code({ id }) {
+    const e = this.entry(id);
+    if (!hasCode(e)) this.gone();
+    return totp.code(e.fields[CODE].value, this.clock);
+  }
+
+  copyCode({ id }) { return this.toClipboard(this.code({ id }).value, true); }
 
   async toClipboard(text, secret) {
     const seconds = secret ? this.vault.settings.wipe : 0;
@@ -340,12 +515,12 @@ class Screen {
   form({ id }) {
     const e = this.entry(id);
     const main = this.vault.mainOf(e);
-    const fixed = e.kind === "login" ? ["USERNAME", "URL"] : [];
+    const fixed = e.kind === "login" ? ["USERNAME", "URL", ...(hasCode(e) ? [CODE] : [])] : [];
     const shown = (f) => (f.type === "file" ? undefined : f.value);
     return {
       id: e.id, kind: e.kind, title: e.title, folder: e.folder ?? "", notes: e.description, policy: e.policy, hosts: e.hosts,
       username: e.fields.USERNAME && e.kind === "login" ? e.fields.USERNAME.value : "", site: e.fields.URL && e.kind === "login" ? e.fields.URL.value : "",
-      variable: e.kind === "api" ? main ?? "" : "", expires: e.expires?.slice(0, 10) ?? "", secret: main ? shown(e.fields[main]) : "", type: main ? e.fields[main].type : "text",
+      variable: e.kind === "api" ? main ?? "" : "", expires: e.expires?.slice(0, 10) ?? "", secret: main ? shown(e.fields[main]) : "", code: hasCode(e) ? e.fields[CODE].value : "", remind: e.remind, type: main ? e.fields[main].type : "text",
       custom: Object.entries(e.fields).filter(([name]) => name !== main && !fixed.includes(name))
         .map(([name, f]) => ({ name, label: labelOf(name, f), value: shown(f), secret: f.secret, type: f.type })),
     };
@@ -359,6 +534,7 @@ class Screen {
     try {
       entry = vault.write(form);
     } catch (e) {
+      if (e.about === "code") return { problem: this.explain(e.about) };
       throw e instanceof VaultError ? new VaultError(this.explain(e.about)) : e;
     }
     vault.save();
@@ -372,6 +548,7 @@ class Screen {
     }
     switch (about) {
       case "hosts": return this.say("Los sitios van como api.ejemplo.com, separados por comas.", "Sites go like api.example.com, separated by commas.");
+      case "code": return this.say("Esa clave no es válida. Cópiela otra vez del sitio.", "That key is not valid. Copy it again from the site.");
       case "variable": return this.say("El nombre de la variable lleva letras, números y guiones bajos.", "The variable name takes letters, digits and underscores.");
       case "full": return this.say("La Bóveda está llena.", "The vault is full.");
       default: return this.say("Hay un dato demasiado largo o que no sirve.", "Something is too long or not valid.");
@@ -422,13 +599,7 @@ class Screen {
   // ── Archivos ──
 
   async pick(title, filters) {
-    this.waiting++;
-    try {
-      return (await this.broker.host.call("files/pick", { title, multiple: false, ...(filters ? { filters } : {}) }))?.files?.[0] ?? null;
-    } finally {
-      this.waiting--;
-      this.touched = this.clock;
-    }
+    return this.during(async () => (await this.broker.host.call("files/pick", { title, multiple: false, ...(filters ? { filters } : {}) }))?.files?.[0] ?? null);
   }
 
   read(file, max) {
@@ -446,11 +617,60 @@ class Screen {
     return this.change(id, (vault) => vault.setFile(id, field, bytes));
   }
 
+  // ── Exportar ──
+
+  /** Guarda un respaldo cifrado en Descargas. Con PIN, lo pide: lleva todo. */
+  async exportDo({ pin, phrase }) {
+    const vault = this.opened();
+    if (!backup.acceptable(phrase)) throw new VaultError(this.say("Lleva 12 caracteres o más.", "It takes 12 characters or more."));
+    if (vault.hasPin) {
+      const answer = await this.tried(pin);
+      if (!answer.ok) return answer;
+    }
+    const entries = [...this.opened().entries.values()];
+    const content = { schema: 1, folders: vault.folders, entries };
+    const bytes = await this.during(() => backup.seal(phrase, content));
+    const file = this.place(bytes);
+    this.exported = file;
+    return { ok: true, name: path.basename(file), folder: path.basename(path.dirname(file)), count: entries.length, trash: entries.some((e) => e.deleted) };
+  }
+
+  /** Escribe un respaldo en Descargas sin pisar otro del mismo día. */
+  place(bytes) {
+    const folder = this.broker.places.downloads();
+    const now = this.broker.now();
+    const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+    for (let n = 1; ; n++) {
+      const file = path.join(folder, `boveda-${day}${n === 1 ? "" : `-${n}`}.keyward`);
+      try {
+        fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o600, flush: true });
+        return file;
+      } catch (e) {
+        if (e.code === "EEXIST") continue;
+        console.error(`export: ${e.message}`);
+        throw new VaultError(this.say("No se pudo guardar en Descargas.", "It could not be saved in Downloads."));
+      }
+    }
+  }
+
+  exportShow() {
+    if (this.exported) this.broker.places.show(this.exported);
+    return {};
+  }
+
   // ── Importar ──
 
   async importPick({ kind }) {
     this.opened();
     this.incoming = null;
+    if (kind === "own") {
+      const file = await this.pick(this.say("Elija un respaldo de la Bóveda", "Choose a vault backup"), [{ name: "Keyward", extensions: ["keyward"] }]);
+      if (!file) return { step: "none" };
+      const bytes = this.read(file, backup.MAX_BYTES);
+      if (!backup.isBackup(bytes)) throw new VaultError(this.say("Ese archivo no es un respaldo de la Bóveda.", "That file is not a vault backup."));
+      this.incoming = { bytes, own: true };
+      return { step: "phrase", name: path.basename(file) };
+    }
     if (kind === "backup") {
       const file = await this.pick(this.say("Elija un respaldo de Keyward", "Choose a Keyward backup"), [{ name: "Keyward", extensions: ["klbk"] }]);
       if (!file) return { step: "none" };
@@ -470,6 +690,7 @@ class Screen {
   async importOpen({ phrase }) {
     const bytes = this.incoming?.bytes;
     if (!bytes) throw new VaultError(this.say("Elija el archivo otra vez.", "Choose the file again."));
+    if (this.incoming.own) return this.openOwn(bytes, phrase);
     const date = (value) => (value && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString() : null);
     let items;
     try {
@@ -486,18 +707,39 @@ class Screen {
     return this.ready(items, "backup");
   }
 
+  async openOwn(bytes, phrase) {
+    let content;
+    try {
+      content = await backup.open(bytes, phrase);
+      if (content && !(Array.isArray(content.entries) && Array.isArray(content.folders) && content.entries.every((e) => e && typeof e === "object"))) throw new Error("unexpected content");
+    } catch (e) {
+      console.error(`import: ${e.message}`);
+      throw new VaultError(this.say("Ese respaldo está dañado.", "That backup is damaged."));
+    }
+    if (!content) return { ok: false, problem: this.say("Esa frase no abre el respaldo.", "That phrase does not open the backup.") };
+    const items = content.entries.map((raw) => ({ raw, form: { kind: raw.kind, title: String(raw.title ?? ""), username: raw.fields?.USERNAME?.value } }));
+    const answer = this.ready(items, "own");
+    this.incoming.folders = content.folders;
+    return { ...answer, folders: content.folders.length };
+  }
+
   /** Deja listo lo que se va a importar, sin lo que ya está: mismo tipo, título y usuario, o la misma variable. */
   ready(items, from) {
     const vault = this.opened();
     const key = (kind, title, user) => JSON.stringify([kind, title.toLowerCase(), String(user ?? "").trim().toLowerCase()]);
     const here = new Set();
     const variables = new Set();
+    const gone = new Set();
     for (const e of vault.entries.values()) {
-      if (e.deleted) continue;
+      if (e.deleted) {
+        gone.add(key(e.kind, e.title, e.kind === "login" ? e.fields.USERNAME?.value : ""));
+        continue;
+      }
       here.add(key(e.kind, e.title, e.kind === "login" ? e.fields.USERNAME?.value : ""));
       if (e.kind === "api") for (const name of Object.keys(e.fields)) variables.add(name);
     }
-    const known = ({ form }) => here.has(key(form.kind, form.title, form.kind === "login" ? form.username : "")) || (from === "env" && variables.has(form.variable));
+    // Lo que en el respaldo estaba en la papelera también se busca en la de aquí: si no, entraría otra vez cada vez.
+    const known = ({ form, raw }) => [here, ...(raw?.deleted ? [gone] : [])].some((set) => set.has(key(form.kind, form.title, form.kind === "login" ? form.username : ""))) || (from === "env" && variables.has(form.variable));
     const fresh = items.filter((item) => !known(item));
     this.incoming = { fresh };
     return { ok: true, step: "ready", from, total: items.length, present: items.length - fresh.length };
@@ -505,27 +747,52 @@ class Screen {
 
   importDo() {
     const vault = this.opened();
-    const { fresh } = this.incoming ?? {};
+    const { fresh, folders } = this.incoming ?? {};
     if (!fresh) throw new VaultError(this.say("Elija el archivo otra vez.", "Choose the file again."));
     let failed = 0;
     let added = 0;
-    for (const { form, favorite, created, updated, changed, previous } of fresh) {
+    const attempt = (work) => {
       try {
-        const entry = vault.write(form);
-        entry.favorite = favorite === true;
-        if (created) entry.created = created;
-        if (updated) entry.updated = updated;
-        if (changed && vault.mainOf(entry)) entry.fields[vault.mainOf(entry)].updated = changed;
-        if (previous?.length) entry.previous = previous;
+        work();
         added++;
       } catch (e) {
         if (!(e instanceof VaultError)) throw e;
         failed++;
       }
+    };
+    const place = folders ? this.matchFolders(vault, folders) : null;
+    if (place) for (const { raw } of fresh) attempt(() => vault.adopt(raw, place.get(raw.folder) ?? null));
+    else for (const { form, favorite, created, updated, changed, previous } of fresh) {
+      attempt(() => {
+        const entry = vault.write(form);
+        entry.favorite = favorite === true;
+        if (created) entry.created = created;
+        if (updated) entry.updated = updated;
+        if (changed && vault.mainOf(entry)) entry.fields[vault.mainOf(entry)].updated = changed;
+        if (previous?.length) {
+          entry.previous = previous.filter((p) => typeof p.value === "string" && p.value)
+            .sort((a, b) => String(b.retired ?? "").localeCompare(String(a.retired ?? ""))).slice(0, vault.settings.keep);
+        }
+      });
     }
     vault.save();
     this.incoming = null;
     return { added, failed };
+  }
+
+  /** A qué carpeta de aquí va cada una del respaldo: la del mismo nombre, o una nueva. */
+  matchFolders(vault, folders) {
+    const place = new Map();
+    for (const folder of folders) {
+      const name = String(folder?.name ?? "").trim();
+      const here = vault.folders.find((f) => f.name.toLowerCase() === name.toLowerCase());
+      try {
+        place.set(folder?.id, (here ?? vault.addFolder(name)).id);
+      } catch (e) {
+        if (!(e instanceof VaultError)) throw e; // sin carpeta, sus entradas quedan en Todas
+      }
+    }
+    return place;
   }
 
   importCancel() {

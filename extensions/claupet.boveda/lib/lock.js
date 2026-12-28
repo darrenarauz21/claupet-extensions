@@ -14,7 +14,8 @@ const SALT_BYTES = 32;
 // Un PIN es corto: adivinarlo tiene que costar. Un código es azar puro (59 bits) y se prueba contra hasta seis copias.
 const COST = { pin: { N: 2 ** 17, r: 8, p: 1 }, code: { N: 2 ** 15, r: 8, p: 1 } };
 const MAX_MEMORY = 256 * 1024 * 1024;
-const ASSOCIATED = { pin: "claupet.boveda/pin/2", system: "claupet.boveda/pin-system/2", code: "claupet.boveda/code/2" };
+const ASSOCIATED = { pin: "claupet.boveda/pin/2", system: "claupet.boveda/pin-system/2", code: "claupet.boveda/code/2",
+  hello: "claupet.boveda/hello/1", helloSystem: "claupet.boveda/hello-system/1" };
 // Como en Keyward: sin I, L, O, U, 0 ni 1, que se confunden al copiarlos a mano.
 const ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789";
 const CODES = { count: 6, groups: 3, characters: 4 };
@@ -51,6 +52,21 @@ async function openPin(stored, pin, system) {
   return tried(() => cipher.open(key, inner, ASSOCIATED.pin));
 }
 
+const helloKey = (signature, salt) => Buffer.from(crypto.hkdfSync("sha256", signature, salt, ASSOCIATED.hello, 32));
+
+/** Una copia de la llave maestra que solo abre la firma de Windows Hello (hello.js), y además con la llave del sistema. */
+function sealHello(signature, master, system) {
+  const salt = crypto.randomBytes(SALT_BYTES);
+  const inner = cipher.seal(helloKey(signature, salt), master, ASSOCIATED.hello);
+  return { salt: b64(salt), sealed: b64(cipher.seal(system, inner, ASSOCIATED.helloSystem)) };
+}
+
+/** La llave maestra, o null si la firma no es la de antes. */
+function openHello(stored, signature, system) {
+  const inner = cipher.open(system, bytes(stored.sealed), ASSOCIATED.helloSystem);
+  return tried(() => cipher.open(helloKey(signature, bytes(stored.salt)), inner, ASSOCIATED.hello));
+}
+
 const newCode = () => Array.from({ length: CODES.groups }, () =>
   Array.from({ length: CODES.characters }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join("")).join("-");
 
@@ -79,4 +95,4 @@ async function redeem(stored, code) {
   return null;
 }
 
-module.exports = { COST, MIN_LENGTH, MAX_LENGTH, acceptable, sealPin, openPin, newCodes, redeem };
+module.exports = { COST, MIN_LENGTH, MAX_LENGTH, acceptable, sealPin, openPin, sealHello, openHello, newCodes, redeem };

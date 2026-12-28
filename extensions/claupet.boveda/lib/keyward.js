@@ -4,6 +4,7 @@
 const crypto = require("crypto");
 const { promisify } = require("util");
 const cipher = require("./cipher");
+const totp = require("./totp");
 
 const pbkdf2 = promisify(crypto.pbkdf2);
 const MAGIC = Buffer.from("KLBK0001", "ascii");
@@ -48,12 +49,13 @@ function form(entry, say) {
   if (kind !== "login") extra(say("Sitio", "Site"), s.url);
   if (ENVIRONMENTS[s.environment ?? 0]) extra(say("Ambiente", "Environment"), say(...ENVIRONMENTS[s.environment]));
   extra(say("Permisos", "Scopes"), s.scopes);
-  extra(say("Clave de los códigos de un solo uso", "One-time code key"), s.totpSecret, true);
+  const code = kind === "login" && totp.parse(s.totpSecret) ? s.totpSecret : "";
+  if (!code) extra(say("Clave de los códigos de un solo uso", "One-time code key"), s.totpSecret, true);
   if (long) extra(say("Notas", "Notes"), s.notes);
   if (kind === "note") extra(say("Contraseña", "Password"), s.password, true);
   return {
     kind, title: String(s.title || s.username || s.url || say("Sin título", "Untitled")).trim().slice(0, 80),
-    username: s.username, site: s.url, secret: kind === "note" ? s.notes || "" : s.password || "", notes: kind === "note" || long ? "" : s.notes || "",
+    username: s.username, site: s.url, code, secret: kind === "note" ? s.notes || "" : s.password || "", notes: kind === "note" || long ? "" : s.notes || "",
     expires: kind === "api" && s.expiry?.mode === EXPIRES_ON ? s.expiry.expiresOn?.slice(0, 10) : null,
     policy: "none", custom,
   };

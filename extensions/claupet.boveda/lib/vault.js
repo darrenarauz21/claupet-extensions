@@ -13,6 +13,8 @@ const path = require("path");
 const crypto = require("crypto");
 const cipher = require("./cipher");
 const lock = require("./lock");
+const { replaceFile } = require("./replace");
+const totp = require("./totp");
 
 const SCHEMA = 2;
 const FILE = "boveda.json";
@@ -32,15 +34,20 @@ const KINDS = ["login", "api", "note"];
 // El campo principal de los tipos que tienen uno fijo; el de una clave de API lleva el nombre de su variable.
 const MAIN = { login: "PASSWORD", note: "TEXT" };
 const DEFAULT_VARIABLE = "API_KEY";
+// En un acceso, la clave con la que se calculan sus códigos de verificación. Es de la persona: los agentes no la ven ni la
+// cambian. La 0.3.0 la guardaba como un campo propio con uno de estos nombres.
+const CODE = "TOTP";
+const OLD_CODE_LABELS = ["Clave de los códigos de un solo uso", "One-time code key"];
+// Cada cuántos días se recuerda cambiar la contraseña de un acceso; 0, nunca.
+const REMINDERS = [0, 90, 180, 365];
 // Tipo de campo y su largo máximo. En `file`, los bytes del archivo (se guardan en base64).
 const TYPES = { text: 4096, multiline: 65536, json: 65536, file: 1048576, url: 2048, number: 64, totp: 512 };
-const TOTP_SECRET = /^[A-Z2-7]{16,}=*$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TRASH_DAYS = 30;
-// Lo que se puede elegir en Seguridad; el primero de cada lista es una opción más, no el valor de entrada.
-const SETTINGS = { hide: [10, 30, 60], wipe: [10, 20, 60], lock: [1, 5, 15, 30, 60], grant: [4, 8, 12, 24] };
-const DEFAULTS = { hide: 30, wipe: 20, lock: 5, grant: 8, welcomed: false };
-const REPLACE = { tries: 10, pauseMs: 50 };
+// Lo que se puede elegir. `days`: cuánto se guarda el historial de usos. `keep`: cuántas contraseñas anteriores, por entrada.
+const SETTINGS = { hide: [10, 30, 60], wipe: [10, 20, 60], lock: [1, 5, 15, 30, 60], grant: [4, 8, 12, 24],
+  days: [30, 90, 365], keep: [0, 3, 5, 10] };
+const DEFAULTS = { hide: 30, wipe: 20, lock: 5, grant: 8, days: 90, keep: 5, welcomed: false };
 // En el índice, lo que dice que un campo tiene valor sin decir cuál.
 const SET = "•";
 
@@ -79,20 +86,29 @@ function checkValue(type, value, where) {
       if (!Number.isFinite(Number(value)) || !value.trim()) fail(`${where}: the value is not a number.`);
       break;
     case "totp":
-      if (!isTotp(value)) fail(`${where}: a TOTP field takes a base32 secret or an otpauth://totp/ address.`);
+      if (!totp.parse(value)) fail(`${where}: a TOTP field takes a base32 secret or an otpauth://totp/ address.`);
       break;
   }
   return value;
 }
 
-function isTotp(value) {
-  if (!value.startsWith("otpauth://")) return TOTP_SECRET.test(value.replace(/\s/g, "").toUpperCase());
-  try {
-    const url = new URL(value);
-    return url.host === "totp" && TOTP_SECRET.test((url.searchParams.get("secret") ?? "").toUpperCase());
-  } catch {
-    return false;
-  }
+/** Si una entrada tiene clave de códigos de verificación. */
+const hasCode = (entry) => entry.kind === "login" && Object.hasOwn(entry.fields, CODE) && entry.fields[CODE].type === "totp";
+
+/** Los campos que son también de los agentes. */
+const sharedFields = (entry) => (hasCode(entry) ? Object.fromEntries(Object.entries(entry.fields).filter(([name]) => name !== CODE)) : entry.fields);
+
+/** Pone una entrada de una versión anterior como las de ahora. */
+function modern(entry) {
+  entry.remind ??= 0;
+  entry.previous = (entry.previous ?? []).sort((a, b) => String(b.retired ?? "").localeCompare(String(a.retired ?? "")));
+  if (entry.kind !== "login" || Object.hasOwn(entry.fields, CODE)) return entry;
+  const old = Object.keys(entry.fields).find((name) => OLD_CODE_LABELS.includes(entry.fields[name].label) && totp.parse(entry.fields[name].value));
+  if (!old) return entry;
+  const { value, updated } = entry.fields[old];
+  delete entry.fields[old];
+  entry.fields[CODE] = { type: "totp", value, updated, secret: true };
+  return entry;
 }
 
 function checkHosts(hosts) {
@@ -153,18 +169,6 @@ function checked(type, value, name, label) {
   }
 }
 
-/** Pone un archivo en el lugar de otro. En Windows, un antivirus o un respaldo que lo esté leyendo lo impide por un momento. */
-function replaceFile(from, to) {
-  for (let tries = REPLACE.tries; ; tries--) {
-    try {
-      return fs.renameSync(from, to);
-    } catch (e) {
-      if (tries === 1 || !["EPERM", "EACCES", "EBUSY"].includes(e.code)) throw e;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, REPLACE.pauseMs);
-    }
-  }
-}
-
 class Vault {
   constructor(file, keystore, now) {
     Object.assign(this, { file, keystore, now, entries: new Map(), folders: [], stubs: [], hidden: 0, settings: { ...DEFAULTS } });
@@ -213,8 +217,9 @@ class Vault {
     const found = stored?.codes ? await lock.redeem(stored.codes, code) : null;
     if (!found) return null;
     const vault = new Vault(path.join(folder, FILE), keystore, now);
-    vault.stored = { ...stored, codes: stored.codes.filter((_, i) => i !== found.index) };
-    vault.settings.welcomed = true;
+    vault.stored = { ...stored, codes: stored.codes.filter((_, i) => i !== found.index), hello: null };
+    // Los ajustes se perdieron con la llave del sistema. Los límites quedan en lo más alto: con los de entrada se borraría algo.
+    Object.assign(vault.settings, { welcomed: true, days: Math.max(...SETTINGS.days), keep: Math.max(...SETTINGS.keep) });
     vault.admit(found.master);
     vault.system = cipher.newKey();
     vault.stored.keystore = keystore.protect(vault.system);
@@ -235,7 +240,7 @@ class Vault {
     const old = this.unseal(this.system, stored.payload, ASSOCIATED.first);
     for (const e of Object.values(old)) {
       const fields = Object.fromEntries(Object.entries(e.fields).map(([name, f]) => [name, { ...f, secret: true }]));
-      this.entries.set(e.id, { ...e, fields, title: e.name, kind: "api", folder: null, favorite: false, notesBy: "agent", deleted: null });
+      this.entries.set(e.id, { ...e, fields, title: e.name, kind: "api", folder: null, favorite: false, notesBy: "agent", deleted: null, remind: 0, previous: [] });
     }
     this.stored = { keystore: stored.keystore, pin: null, codes: [], agentsKey: { system: true } };
     this.master = cipher.newKey();
@@ -266,13 +271,19 @@ class Vault {
     return b64(cipher.seal(key, Buffer.from(JSON.stringify(value), "utf8"), associated));
   }
 
+  adapt(entry) {
+    modern(entry);
+    for (const old of entry.previous) old.field ??= this.mainOf(entry);
+    return entry;
+  }
+
   /** Trae a la memoria los bloques cuya llave está. */
   load() {
     this.entries = new Map();
-    if (this.agentsKey) for (const e of this.unseal(this.agentsKey, this.stored.agents, ASSOCIATED.agents)) this.entries.set(e.id, e);
+    if (this.agentsKey) for (const e of this.unseal(this.agentsKey, this.stored.agents, ASSOCIATED.agents)) this.entries.set(e.id, this.adapt(e));
     if (!this.master) return;
     const hidden = this.unseal(this.master, this.stored.private, ASSOCIATED.private);
-    for (const e of hidden.entries) this.entries.set(e.id, e);
+    for (const e of hidden.entries) this.entries.set(e.id, this.adapt(e));
     this.folders = hidden.folders;
     this.emptyTrash();
   }
@@ -297,6 +308,30 @@ class Vault {
   /** Comprueba el PIN y, si es, deja la bóveda abierta. */
   async unlock(pin) {
     const master = this.hasPin ? await lock.openPin(this.stored.pin, pin, this.system) : null;
+    if (master) this.admit(master);
+    return master !== null;
+  }
+
+  /** Lo que hace falta para pedirle la firma a Windows Hello, o null si no está encendido. */
+  get hello() { return this.stored.hello ? { name: this.stored.hello.name, text: this.stored.hello.text } : null; }
+
+  /** Enciende Windows Hello con la firma que dio de `text` la clave `name`. */
+  setHello(name, text, signature) {
+    this.mustBeOpen();
+    if (!this.hasPin) fail("Windows Hello needs a PIN.");
+    this.stored.hello = { name, text, ...lock.sealHello(signature, this.master, this.system) };
+    this.save();
+  }
+
+  removeHello() {
+    this.mustBeOpen();
+    this.stored.hello = null;
+    this.save();
+  }
+
+  /** Abre con la firma de Windows Hello. */
+  admitHello(signature) {
+    const master = this.stored.hello ? lock.openHello(this.stored.hello, signature, this.system) : null;
     if (master) this.admit(master);
     return master !== null;
   }
@@ -343,7 +378,7 @@ class Vault {
   /** Quita el PIN: desde ahora la abre la cuenta del sistema. */
   removePin() {
     this.mustBeOpen();
-    Object.assign(this.stored, { pin: null, codes: [], agentsKey: { system: true } });
+    Object.assign(this.stored, { pin: null, codes: [], hello: null, agentsKey: { system: true } });
     this.save();
   }
 
@@ -365,7 +400,19 @@ class Vault {
   setSetting(name, value) {
     if (name !== "welcomed" && !SETTINGS[name]?.includes(value)) fail(`Unknown setting: ${name}.`);
     this.settings[name] = value;
+    if (name === "keep") for (const e of this.entries.values()) e.previous = e.previous.slice(0, value);
     this.save();
+  }
+
+  /** Cuántas contraseñas anteriores se borrarían guardando solo `keep` de cada entrada. */
+  overflow(keep) {
+    this.mustBeOpen();
+    return [...this.entries.values()].reduce((sum, e) => sum + Math.max(0, e.previous.length - keep), 0);
+  }
+
+  /** Deja `value`, que se acaba de cambiar en `field`, entre las anteriores de su entrada. */
+  retire(entry, field, value) {
+    if (value !== "") entry.previous = [{ field, value, retired: this.now().toISOString() }, ...entry.previous].slice(0, this.settings.keep);
   }
 
   mustBeOpen() {
@@ -390,8 +437,8 @@ class Vault {
     }
     if (s.agentsKey.system) s.agentsKey.system = b64(cipher.seal(this.system, this.agentsKey, ASSOCIATED.agentsKey));
     s.index = this.sealed(this.system, { settings: this.settings, hidden: this.hidden, entries: this.stubs }, ASSOCIATED.index);
-    const { keystore, pin, codes, master, agentsKey, index, agents } = s;
-    const text = JSON.stringify({ schema: SCHEMA, keystore, pin, codes, master, agentsKey, index, agents, private: s.private }, null, 2);
+    const { keystore, pin, codes, hello = null, master, agentsKey, index, agents } = s;
+    const text = JSON.stringify({ schema: SCHEMA, keystore, pin, codes, hello, master, agentsKey, index, agents, private: s.private }, null, 2);
     const temp = `${this.file}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     try {
       // `flush`: que esté en el disco antes de reemplazar al otro; si no, un apagón puede dejar un archivo vacío.
@@ -422,6 +469,15 @@ class Vault {
     return entry;
   }
 
+  /** La entrada como la usa un agente: sin la clave de los códigos de verificación. */
+  forAgents(entry) { return { ...entry, fields: sharedFields(entry) }; }
+
+  /** Si al cambiar ese campo el valor de ahora queda entre los anteriores. */
+  keeps(name, field) {
+    const entry = this.find(name);
+    return entry !== undefined && this.settings.keep > 0 && this.mainOf(entry) === field && entry.fields[field].type !== "file";
+  }
+
   /** Hace todos los cambios de `work` y los guarda, o ninguno. */
   attempt(work) {
     const before = new Map(this.entries);
@@ -443,12 +499,12 @@ class Vault {
     // Las notas que escribió la persona no se le cuentan a un agente.
     const about = (e) => (e.notesBy === "agent" ? e.description : "");
     return this.visible()
-      .filter((e) => !q || [e.name, about(e), ...Object.keys(e.fields)].some((t) => t.toLowerCase().includes(q)))
+      .filter((e) => !q || [e.name, about(e), ...Object.keys(sharedFields(e))].some((t) => t.toLowerCase().includes(q)))
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((e) => ({
         name: e.name,
         description: about(e),
-        fields: Object.entries(e.fields).map(([name, f]) => ({ name, type: f.type, set: f.value !== "", updated: f.updated })),
+        fields: Object.entries(sharedFields(e)).map(([name, f]) => ({ name, type: f.type, set: f.value !== "", updated: f.updated })),
         hosts: e.hosts,
         policy: this.policyOf(e),
         expires: e.expires,
@@ -491,6 +547,18 @@ class Vault {
     if (typeof name !== "string" || !FIELD_NAME.test(name)) fail("A field name must be 1 to 64 letters, digits or underscores, not starting with a digit.");
   }
 
+  /**
+   * Que un pedido nombre cada campo una vez y con texto. Lo que no es texto se compararía de una manera al preguntarle a la
+   * persona y de otra al borrar: ["CLAVE"] no es "CLAVE", pero borra el mismo campo.
+   */
+  checkNames(set, remove) {
+    if (!Array.isArray(set) || !Array.isArray(remove)) fail("fields, set and remove must be lists.");
+    const names = [...set.map((f) => f?.name), ...remove];
+    for (const name of names) this.checkField(name);
+    const twice = names.find((name, i) => names.indexOf(name) !== i);
+    if (twice !== undefined) fail(`The field ${twice} is there twice.`);
+  }
+
   /** Que se pueda crear una entrada con ese nombre. */
   checkNew(name) {
     if (typeof name !== "string" || !ENTRY_NAME.test(name)) fail("name must be 1 to 64 letters, digits, dots, dashes or underscores.");
@@ -501,17 +569,23 @@ class Vault {
     if (this.count >= LIMITS.entries) fail(`The vault is full (${LIMITS.entries} entries).`, "full");
     const stamp = this.now().toISOString();
     return {
-      id: crypto.randomUUID(), kind, name: "", title: "", folder: null, favorite: false, description: "", notesBy: "person", fields: {},
+      id: crypto.randomUUID(), kind, name: "", title: "", folder: null, favorite: false, description: "", notesBy: "person", fields: {}, remind: 0, previous: [],
       hosts: [], expires: null, policy: "none", created: stamp, updated: stamp, deleted: null,
     };
   }
 
   /** Los campos con valor que `set` y `remove` cambiarían en una entrada: lo que hay que preguntarle a la persona. */
   replaced(name, set = [], remove = []) {
+    this.checkNames(set, remove);
     const entry = this.find(name);
     if (!entry) return [];
     const touched = new Set([...set.map((f) => f.name), ...remove]);
+    if (touched.has(CODE)) this.notCode(entry);
     return Object.keys(entry.fields).filter((f) => touched.has(f) && entry.fields[f].value !== "");
+  }
+
+  notCode(entry) {
+    if (entry.kind === "login") fail(`${entry.name}.${CODE} belongs to the person: only they can change it.`);
   }
 
   /** Cambia una entrada: campos que pone o reemplaza (`set`), campos que quita (`remove`) y sus datos. */
@@ -538,20 +612,21 @@ class Vault {
   }
 
   applyFields(entry, set, remove) {
-    if (!Array.isArray(set) || !Array.isArray(remove)) fail("fields, set and remove must be lists.");
+    this.checkNames(set, remove);
     const stamp = this.now().toISOString();
     for (const f of remove) {
       if (!Object.hasOwn(entry.fields, f)) fail(`The entry "${entry.name}" has no field "${f}".`);
     }
-    for (const f of set) {
-      this.checkField(f?.name);
-    }
+    if ([...remove, ...set.map((f) => f.name)].includes(CODE)) this.notCode(entry);
+    const main = this.mainOf(entry);
     for (const f of remove) delete entry.fields[f];
     for (const f of set) {
       const before = Object.hasOwn(entry.fields, f.name) ? entry.fields[f.name] : null;
       const type = f.type ?? before?.type ?? "text";
       if (!Object.hasOwn(TYPES, type)) fail(`${entry.name}.${f.name}: type must be one of: ${Object.keys(TYPES).join(", ")}.`);
       const value = f.value === undefined || f.value === "" ? "" : checkValue(type, f.value, `${entry.name}.${f.name}`);
+      // Vaciarlo es revocarlo: lo revocado no se guarda.
+      if (f.name === main && before && before.type !== "file" && value !== "" && value !== before.value) this.retire(entry, f.name, before.value);
       entry.fields[f.name] = { ...before, type, value, updated: stamp, secret: before?.secret ?? true };
     }
     if (Object.keys(entry.fields).length > LIMITS.fields) fail(`An entry holds up to ${LIMITS.fields} fields.`);
@@ -573,7 +648,7 @@ class Vault {
 
   /**
    * Guarda lo que llenó la persona. `form`: {id?, kind, title, folder, notes, policy, username, site, variable, expires, hosts,
-   * secret, custom: [{name?, label, value, secret}]}. Un valor que no viene (undefined) queda como estaba.
+   * secret, code, remind, custom: [{name?, label, value, secret}]}. Un valor que no viene (undefined) queda como estaba.
    */
   write(form) {
     this.mustBeOpen();
@@ -589,7 +664,14 @@ class Vault {
     entry.hosts = checkHosts(form.hosts ?? []);
     // El formulario solo sabe el día: si no lo cambió, la hora que traía se queda.
     if (entry.kind === "api" && (form.expires || null) !== (entry.expires?.slice(0, 10) ?? null)) entry.expires = checkExpires(form.expires || null);
+    if (entry.kind === "login" && form.remind !== undefined) entry.remind = REMINDERS.includes(form.remind) ? form.remind : fail("Unknown reminder.");
     entry.fields = this.fieldsOf(entry, before, form);
+    const from = before && entry.kind !== "note" ? this.mainOf(before) : null;
+    const main = this.mainOf(entry);
+    // Si la persona le cambió el nombre a la variable, sus anteriores van con ella.
+    if (from && main && from !== main) entry.previous = entry.previous.map((old) => (old.field === from ? { ...old, field: main } : old));
+    const was = from ? before.fields[from] : null;
+    if (was && was.type !== "file" && was.value !== entry.fields[main]?.value) this.retire(entry, main ?? from, was.value);
     entry.updated = this.now().toISOString();
     this.entries.set(entry.id, this.claim(entry));
     return entry;
@@ -601,23 +683,27 @@ class Vault {
     const main = MAIN[entry.kind] ?? (String(form.variable ?? "").trim() || mainBefore || DEFAULT_VARIABLE);
     if (!FIELD_NAME.test(main)) fail("The variable name takes letters, digits and underscores.", "variable");
     const fields = {};
-    const put = (name, from, given, extra) => {
+    const put = (name, from, given, extra, fixed = null) => {
       const kept = from !== null && Object.hasOwn(old, from) ? old[from] : null;
       // Un archivo no se escribe en el formulario: se elige aparte.
       const value = kept?.type === "file" || given === undefined ? undefined : String(given);
       if (value === undefined && !kept) return;
       const free = !kept || ["text", "url"].includes(kept.type);
-      const type = value === undefined || !free ? kept.type : name === MAIN.note && entry.kind === "note" ? "multiline" : typeFor(value);
+      const type = fixed ?? (value === undefined || !free ? kept.type : name === MAIN.note && entry.kind === "note" ? "multiline" : typeFor(value));
       const next = value === undefined ? kept.value : value === "" ? "" : checked(type, value, name, extra.label ?? name);
       fields[name] = { type, value: next, updated: kept && kept.value === next ? kept.updated : this.now().toISOString(), ...extra };
     };
     if (entry.kind === "login" && String(form.username ?? "").trim()) put("USERNAME", "USERNAME", String(form.username).trim(), { secret: false });
     if (form.secret || mainBefore || entry.kind !== "login") put(main, mainBefore, form.secret, { secret: true });
+    const code = form.code === undefined ? undefined : String(form.code).trim();
+    if (code && !totp.parse(code)) fail("That is not a one-time code key.", "code");
+    const coded = before !== null && hasCode(before);
+    if (entry.kind === "login" && (code || (code === undefined && coded))) put(CODE, coded ? CODE : null, code, { secret: true }, "totp");
     if (entry.kind === "login" && String(form.site ?? "").trim()) put("URL", "URL", String(form.site).trim(), { secret: false });
     // Los nombres que ya estaban se respetan antes de inventar otros.
-    const taken = new Set(entry.kind === "login" ? ["USERNAME", "URL", main] : [main]);
+    const taken = new Set(entry.kind === "login" ? ["USERNAME", "URL", CODE, main] : [main]);
     const custom = (form.custom ?? []).filter((f) => String(f?.label ?? "").trim());
-    const kept = (f) => typeof f.name === "string" && Object.hasOwn(old, f.name) && f.name !== mainBefore && labelOf(f.name, old[f.name]) === f.label.trim() && !taken.has(f.name);
+    const kept = (f) => typeof f.name === "string" && Object.hasOwn(old, f.name) && f.name !== mainBefore && !(coded && f.name === CODE) && labelOf(f.name, old[f.name]) === f.label.trim() && !taken.has(f.name);
     for (const f of custom) if (kept(f)) taken.add(f.name);
     for (const f of custom) {
       const label = f.label.trim();
@@ -645,6 +731,52 @@ class Vault {
     const entry = this.get(id) ?? fail("That entry is gone.");
     if (changes.policy !== undefined && !ALL_POLICIES.includes(changes.policy)) fail("Unknown policy.");
     return this.claim(Object.assign(entry, changes));
+  }
+
+  /** Vuelve a la contraseña anterior `index`; la de ahora queda entre las anteriores. */
+  goBack(id, index) {
+    const entry = this.get(id) ?? fail("That entry is gone.");
+    const old = entry.previous[index];
+    const now = Object.hasOwn(entry.fields, old.field ?? "") ? entry.fields[old.field] : null;
+    if (!now || now.type === "file") fail("The field of that value is gone.", "previous");
+    entry.previous = entry.previous.filter((p) => p !== old);
+    this.retire(entry, old.field, now.value);
+    const stamp = this.now().toISOString();
+    entry.fields[old.field] = { ...now, type: typeFor(old.value), value: old.value, updated: stamp };
+    entry.updated = stamp;
+  }
+
+  /** Pone una entrada que viene de un respaldo de la Bóveda. Cada dato se comprueba como si lo escribiera alguien. */
+  adopt(raw, folder) {
+    this.mustBeOpen();
+    const entry = this.blank(KINDS.includes(raw?.kind) ? raw.kind : fail("Unknown kind."));
+    const title = String(raw.title ?? "").trim();
+    if (!title || title.length > LIMITS.title) fail("The title is missing or too long.");
+    const date = (value, fallback) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString() : fallback);
+    const stamp = entry.created;
+    const fields = {};
+    for (const [name, f] of Object.entries(raw.fields ?? {})) {
+      this.checkField(name);
+      if (typeof f?.type !== "string" || !Object.hasOwn(TYPES, f.type)) fail("Unknown field type.");
+      const value = f.value === "" ? "" : checkValue(f.type, f.type === "file" ? Buffer.from(String(f.value), "base64") : f.value, name);
+      fields[name] = { type: f.type, value, updated: date(f.updated, stamp), secret: f.secret !== false };
+      if (typeof f.label === "string" && f.label.trim()) fields[name].label = f.label.trim().slice(0, LIMITS.title);
+    }
+    if (Object.keys(fields).length > LIMITS.fields) fail(`An entry holds up to ${LIMITS.fields} fields.`);
+    Object.assign(entry, {
+      title, name: typeof raw.name === "string" && ENTRY_NAME.test(raw.name) ? raw.name : nameFrom(title), folder, favorite: raw.favorite === true, fields,
+      description: checkDescription(raw.description ?? ""), notesBy: raw.notesBy === "agent" ? "agent" : "person", hosts: checkHosts(raw.hosts ?? []),
+      expires: checkExpires(raw.expires ?? null), policy: ALL_POLICIES.includes(raw.policy) ? raw.policy : "none", remind: REMINDERS.includes(raw.remind) ? raw.remind : 0,
+      created: date(raw.created, stamp), updated: date(raw.updated, stamp),
+      // En la papelera, los 30 días empiezan de nuevo: si no, lo viejo se borraría al entrar.
+      deleted: raw.deleted ? stamp : null,
+      previous: (Array.isArray(raw.previous) ? raw.previous : []).filter((p) => typeof p?.value === "string" && p.value && p.value.length <= TYPES.multiline)
+        .slice(0, this.settings.keep).map((p) => ({ field: typeof p.field === "string" ? p.field : null, value: p.value, retired: date(p.retired, null) })),
+    });
+    if (entry.kind === "api" && typeof raw.main === "string" && Object.hasOwn(fields, raw.main)) entry.main = raw.main;
+    this.adapt(entry);
+    this.entries.set(entry.id, this.claim(entry));
+    return entry;
   }
 
   setFile(id, field, bytes) {
@@ -711,9 +843,9 @@ const labelOf = (name, field) => field.label ?? name;
 
 /** Una entrada como queda en el índice: cada valor cambiado por una marca de que lo hay. */
 function stub(entry) {
-  const { id, name, title, hosts, expires, policy, updated, notesBy } = entry;
-  const fields = Object.fromEntries(Object.entries(entry.fields).map(([field, f]) => [field, { type: f.type, updated: f.updated, value: f.value === "" ? "" : SET }]));
-  return { id, name, title, hosts, expires, policy, updated, notesBy, description: notesBy === "agent" ? entry.description : "", fields };
+  const { id, kind, main, name, title, hosts, expires, policy, updated, notesBy } = entry;
+  const fields = Object.fromEntries(Object.entries(sharedFields(entry)).map(([field, f]) => [field, { type: f.type, updated: f.updated, value: f.value === "" ? "" : SET }]));
+  return { id, kind, main, name, title, hosts, expires, policy, updated, notesBy, description: notesBy === "agent" ? entry.description : "", fields };
 }
 
-module.exports = { Vault, VaultError, FolderTaken, FILE, TYPES, POLICIES, SETTINGS, labelOf, expiryTime };
+module.exports = { Vault, VaultError, FolderTaken, FILE, TYPES, POLICIES, SETTINGS, CODE, hasCode, labelOf, expiryTime };
